@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# PyInstaller / Build artifacts
+build/
+dist/
+*.spec
+*.exe
+
+# Local cache / OS
+.DS_Store
+Thumbs.db
