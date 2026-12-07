@@ -19,7 +19,14 @@ A lightweight, standalone Windows desktop & CLI battery monitor for the **Attack
 
 ## Quick Start
 
-### Run from Source
+### Option 1: Download Standalone `.exe` (No Python Required)
+1. Go to the [**Releases**](https://github.com/charloslemay-del/attakshark-mouse-battery/releases/latest) page.
+2. Download **`MouseBatteryMonitor.exe`**.
+3. Double-click **`MouseBatteryMonitor.exe`** to run (no Python or Attack Shark software needed).
+
+> *Note: Because the `.exe` is unsigned, Windows SmartScreen may show "Windows protected your PC" on first launch — click **More info → Run anyway**.*
+
+### Option 2: Run from Source (Python)
 1. Make sure Python 3 is installed on Windows.
 2. *(Optional)* Install Pillow only if you also want the Attack Shark driver window fallback:
    ```bash
