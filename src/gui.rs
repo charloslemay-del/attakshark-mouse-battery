@@ -10,12 +10,13 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EndPaint, GetDC, GetDeviceCaps, InvalidateRect, ReleaseDC, SelectObject, LOGPIXELSY,
-    PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC,
+    CreateDIBSection, DeleteDC, DeleteObject, EndPaint, GetDC, GetDeviceCaps, InvalidateRect,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    LOGPIXELSY, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     FillModeAlternate, FontStyleBold, FontStyleRegular, GdipAddPathArc, GdipClosePathFigure,
@@ -37,21 +38,33 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
+    AdjustWindowRectEx, AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMessageW, KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONEXCLAMATION, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
-    WS_SYSMENU,
+    RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
+    ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HWND_NOTOPMOST,
+    HWND_TOPMOST, ICONINFO, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON,
+    LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONEXCLAMATION, MF_SEPARATOR, MF_STRING, MSG,
+    SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const WM_BATTERY_RESULT: u32 = WM_APP + 1;
+const WM_TRAYICON: u32 = WM_APP + 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_AUTO_ID: usize = 1;
+const TRAY_ICON_ID: u32 = 1001;
+const MENU_SHOW: usize = 2001;
+const MENU_REFRESH: usize = 2002;
+const MENU_QUIT: usize = 2003;
 
 const NORMAL_W: i32 = 404;
 const NORMAL_H: i32 = 540;
@@ -232,6 +245,7 @@ struct AppState {
     hovered_btn: Option<ButtonId>,
     tracking_mouse: bool,
     hit_rects: Vec<HitRect>,
+    tray_icon: HICON,
 }
 
 thread_local! {
@@ -282,6 +296,7 @@ impl AppState {
             hovered_btn: None,
             tracking_mouse: false,
             hit_rects: Vec::new(),
+            tray_icon: null_mut(),
         }
     }
 
@@ -356,7 +371,90 @@ impl AppState {
                 }
             }
             self.last_info = Some(info);
+            self.update_tray();
             self.invalidate();
+        }
+    }
+
+    fn update_tray(&mut self) {
+        let (connected, pct, charging, tip) = match &self.last_info {
+            None => (
+                false,
+                None,
+                false,
+                "Attack Shark Battery Monitor (Checking...)".to_string(),
+            ),
+            Some(info) if !info.connected => (
+                false,
+                None,
+                false,
+                "Attack Shark Mouse: Disconnected".to_string(),
+            ),
+            Some(info) => {
+                let conn = info.connection_type.as_deref().unwrap_or("2.4G Wireless");
+                let state_txt = if info.charging { "Charging" } else { "On Battery" };
+                match info.percentage {
+                    Some(v) => (
+                        true,
+                        Some(v),
+                        info.charging,
+                        format!("{}: {}% ({}, {})", info.model, v, state_txt, conn),
+                    ),
+                    None => {
+                        let cached = if info.source == "waiting_for_event" {
+                            self.history.last().map(|(_, p)| *p)
+                        } else {
+                            None
+                        };
+                        let label = cached
+                            .map(|v| format!("~{}%", v))
+                            .unwrap_or_else(|| "Connected".to_string());
+                        (
+                            true,
+                            cached,
+                            info.charging,
+                            format!("{}: {} ({})", info.model, label, conn),
+                        )
+                    }
+                }
+            }
+        };
+
+        let new_icon = unsafe { create_tray_icon(pct, charging, connected) };
+        let is_add = self.tray_icon.is_null();
+        if !self.tray_icon.is_null() {
+            unsafe { DestroyIcon(self.tray_icon) };
+        }
+        self.tray_icon = new_icon;
+
+        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = self.hwnd;
+        nid.uID = TRAY_ICON_ID;
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAYICON;
+        nid.hIcon = self.tray_icon;
+
+        let wtip: Vec<u16> = OsStr::new(&tip).encode_wide().collect();
+        let copy_len = wtip.len().min(nid.szTip.len() - 1);
+        nid.szTip[..copy_len].copy_from_slice(&wtip[..copy_len]);
+
+        unsafe {
+            Shell_NotifyIconW(if is_add { NIM_ADD } else { NIM_MODIFY }, &nid);
+        }
+    }
+
+    fn remove_tray(&mut self) {
+        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = self.hwnd;
+        nid.uID = TRAY_ICON_ID;
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+            if !self.tray_icon.is_null() {
+                DestroyIcon(self.tray_icon);
+                self.tray_icon = null_mut();
+            }
         }
     }
 
@@ -1217,6 +1315,139 @@ unsafe fn paint_window(state: &mut AppState) {
     EndPaint(state.hwnd, &ps);
 }
 
+unsafe fn create_tray_icon(pct: Option<u8>, charging: bool, connected: bool) -> HICON {
+    let size = 32;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+
+    let screen_dc = GetDC(null_mut());
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let color_bmp: HBITMAP = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    let old_bmp = SelectObject(mem_dc, color_bmp);
+
+    let mut g: *mut GpGraphics = null_mut();
+    GdipCreateFromHDC(mem_dc, &mut g);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit);
+
+    let bg_col = if !connected {
+        argb(0x64, 0x74, 0x8B)
+    } else if charging {
+        argb(0x0E, 0xA5, 0xE9)
+    } else {
+        match pct {
+            None => argb(0x64, 0x74, 0x8B),
+            Some(v) if v > 45 => argb(0x10, 0xB9, 0x81),
+            Some(v) if v > 20 => argb(0xF5, 0x9E, 0x0B),
+            Some(_) => argb(0xEF, 0x44, 0x44),
+        }
+    };
+
+    draw_round_box(g, 1.0, 1.0, 30.0, 30.0, 7.0, bg_col, None);
+
+    let mut family: *mut GpFontFamily = null_mut();
+    let fname = to_wide("Segoe UI");
+    GdipCreateFontFamilyFromName(fname.as_ptr(), null_mut(), &mut family);
+
+    let label = match pct {
+        Some(v) => format!("{v}"),
+        None => "--".to_string(),
+    };
+    let font_px = if label.len() >= 3 { 12.0 } else { 15.5 };
+    draw_text(
+        g,
+        family,
+        &label,
+        0.0,
+        0.0,
+        32.0,
+        32.0,
+        font_px,
+        true,
+        argb(0xFF, 0xFF, 0xFF),
+        true,
+    );
+
+    GdipDeleteFontFamily(family);
+    GdipDeleteGraphics(g);
+
+    SelectObject(mem_dc, old_bmp);
+    DeleteDC(mem_dc);
+    ReleaseDC(null_mut(), screen_dc);
+
+    let mask_bmp = CreateBitmap(size, size, 1, 1, null());
+    let ii = ICONINFO {
+        fIcon: 1,
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: mask_bmp,
+        hbmColor: color_bmp,
+    };
+    let hicon = CreateIconIndirect(&ii);
+
+    DeleteObject(mask_bmp);
+    DeleteObject(color_bmp);
+    hicon
+}
+
+unsafe fn show_tray_menu(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    let w_show = to_wide("Show Window");
+    let w_ref = to_wide("Refresh Battery");
+    let w_quit = to_wide("Quit");
+    AppendMenuW(menu, MF_STRING, MENU_SHOW, w_show.as_ptr());
+    AppendMenuW(menu, MF_STRING, MENU_REFRESH, w_ref.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, MENU_QUIT, w_quit.as_ptr());
+
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+
+    match cmd as usize {
+        MENU_SHOW => {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        MENU_REFRESH => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.trigger_refresh();
+                }
+            });
+        }
+        MENU_QUIT => {
+            windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1232,10 +1463,28 @@ unsafe extern "system" fn wnd_proc(
 
             let mut st = AppState::new(hwnd, scale);
             apply_titlebar_theme(hwnd, st.theme == ThemeMode::Dark);
+            st.update_tray();
             st.trigger_refresh();
             STATE.with(|cell| {
                 *cell.borrow_mut() = Some(st);
             });
+            0
+        }
+        WM_SYSCOMMAND => {
+            if (wparam & 0xFFF0) == SC_MINIMIZE as usize {
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_TRAYICON => {
+            let ev = (lparam & 0xFFFF) as u32;
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            } else if ev == WM_RBUTTONUP {
+                show_tray_menu(hwnd);
+            }
             0
         }
         WM_ERASEBKGND => 1,
@@ -1361,6 +1610,11 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DESTROY => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.remove_tray();
+                }
+            });
             KillTimer(hwnd, TIMER_AUTO_ID);
             PostQuitMessage(0);
             0
