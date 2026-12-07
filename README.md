@@ -1,8 +1,14 @@
 # Attack Shark — Universal Mouse Battery Monitor
 
-A lightweight, standalone Windows desktop & CLI battery monitor for **Attack Shark wireless gaming mice** — **no official Attack Shark software or Python required**.
+A lightweight, native Windows desktop & CLI battery monitor written in **Rust** (Win32 + GDI+) for **Attack Shark wireless gaming mice** — **no official Attack Shark software or Python required**.
 
-### Supported Mouse Families
+- **~512 KB** standalone `.exe`
+- **~29 MB** RAM footprint
+- **Direct HID hardware reads** with zero background polling by default
+
+---
+
+## Supported Mouse Families
 - **Beken / Xenta (`VID 0x1D57`)**: X11SE *(hardware-verified)*, X11, X6, X3, R1, M8 (2.4G dongle & Wired USB)
 - **DriverCore (`VID 0x373E`)**: R5 Ultra & compatible models
 - **CompX / Areson (`VID 0x3554`, `0x25A7`)**: X3 Pro / Max, R2, R3 & compatible models
@@ -11,31 +17,43 @@ A lightweight, standalone Windows desktop & CLI battery monitor for **Attack Sha
 ---
 
 ## Features
-- **Direct HID Hardware Query**: Queries the mouse directly over Windows HID (`kernel32.dll` + `hid.dll`) without needing the official Attack Shark driver installed or running.
-- **Safe Manual-First Design**: Defaults to manual refresh (`Auto: Off`) and closes HID handles immediately after each read so it never interferes with wireless mouse tracking. Optional `1m` / `5m` auto-refresh is available.
-- **Desktop GUI**:
-  - Large percentage display & color-coded progress bar (Green / Yellow / Red / Charging Cyan).
-  - **Mini Mode (`M`)**: Collapses into a compact floating widget (`250×92`).
-  - **Always on Top (`P`)**: Pin above games or other windows.
+- **Direct HID Hardware Query**: Queries the mouse directly over Windows HID (`CreateFileW` / `HidD_SetFeature` / `ReadFile`) and closes handles immediately after each read so it never interferes with wireless tracking.
+- **System Tray Battery Icon**:
+  - Minimizing (`—`) or closing (`X`) hides the window to the Windows system tray.
+  - Displays your live battery percentage number in a color-coded tray icon (Green `> 45%`, Amber `21–45%`, Red `≤ 20%`, Cyan when charging).
+  - Left-click to restore the window; right-click for **Show Window**, **Refresh Battery**, or **Quit**.
+- **Dashboard UI**:
+  - **270° Radial Arc Gauge** with connection pill badge and session tracking.
+  - **Light & Dark Themes (`T`)**: Clean SaaS-style Light and Dark modes, saved automatically.
+  - **Mini Mode (`M`)**: Collapses into a compact `260×94` widget.
+  - **Safe Manual-First Refresh**: Defaults to `Auto: Off` with optional `1m` / `5m` auto-refresh.
   - **Low Battery Alert**: Optional audio chime at `≤ 20%`.
-  - **Persistent Last Reading**: Caches your last reading in `%LOCALAPPDATA%\MouseBatteryMonitor\last_state.json`.
-- **CLI & JSON Output**: Quick terminal check or JSON output for scripts.
+  - **Persistent State**: Caches your last reading and theme in `%LOCALAPPDATA%\MouseBatteryMonitor\last_state.json`.
+- **CLI & JSON Modes**: Run `MouseBatteryMonitor.exe --cli` or `--json` from a terminal.
 
 ---
 
 ## Quick Start
 
-### Option 1: Download Standalone `.exe` (No Python Required)
 1. Go to the [**Releases**](https://github.com/charloslemay-del/attakshark-mouse-battery/releases/latest) page.
 2. Download **`MouseBatteryMonitor.exe`**.
-3. Double-click **`MouseBatteryMonitor.exe`** to run (no Python or Attack Shark software needed).
-   
+3. Double-click **`MouseBatteryMonitor.exe`** to run.
+
 ---
 
-## Keyboard Shortcuts (GUI)
+## Keyboard Shortcuts
 - `F5` or `R`: Refresh battery now
-- `P`: Toggle Always on Top
+- `T`: Toggle Light / Dark mode
 - `M`: Toggle Mini Mode
+
+---
+
+## Build from Source (Rust)
+Requires the [Rust toolchain](https://rustup.rs/) on Windows:
+```powershell
+cargo build --release
+```
+The compiled executable is output to `target\release\MouseBatteryMonitor.exe`.
 
 ---
 
