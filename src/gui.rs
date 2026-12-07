@@ -1606,7 +1606,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CLOSE => {
-            windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            ShowWindow(hwnd, SW_HIDE);
             0
         }
         WM_DESTROY => {
