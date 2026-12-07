@@ -16,23 +16,23 @@ from battery_reader import (
     query_mouse_battery,
 )
 
-# Palette
-BG_APP = "#0B0F17"
-BG_CARD = "#131A26"
-BG_CARD_ALT = "#1A2232"
-BORDER_CARD = "#1F2937"
-BORDER_SUBTLE = "#2B3544"
-TEXT_PRIMARY = "#F8FAFC"
-TEXT_SECONDARY = "#94A3B8"
-TEXT_MUTED = "#64748B"
-ACCENT_ORANGE = "#F97316"
-ACCENT_ORANGE_HOVER = "#FB923C"
-ACCENT_BLUE = "#3B82F6"
+# Light SaaS Dashboard Palette
+BG_APP = "#F1F5F9"
+BG_CARD = "#FFFFFF"
+BG_CARD_ALT = "#F8FAFC"
+BORDER_CARD = "#E2E8F0"
+BORDER_SUBTLE = "#CBD5E1"
+TEXT_PRIMARY = "#0F172A"
+TEXT_SECONDARY = "#475569"
+TEXT_MUTED = "#94A3B8"
+ACCENT_ORANGE = "#FF6B2B"
+ACCENT_ORANGE_HOVER = "#EA580C"
+ACCENT_BLUE = "#2563EB"
 COLOR_GREEN = "#10B981"
 COLOR_AMBER = "#F59E0B"
 COLOR_RED = "#EF4444"
-COLOR_CYAN = "#06B6D4"
-TRACK_RING = "#1E293B"
+COLOR_CYAN = "#0EA5E9"
+TRACK_RING = "#E2E8F0"
 
 
 def _enable_dpi_awareness():
@@ -42,11 +42,11 @@ def _enable_dpi_awareness():
         pass
 
 
-def _apply_dark_titlebar(window):
+def _apply_titlebar_theme(window, dark=False):
     try:
         window.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
-        val = ctypes.c_int(1)
+        val = ctypes.c_int(1 if dark else 0)
         # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         ctypes.windll.dwmapi.DwmSetWindowAttribute(
             hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)
@@ -184,7 +184,7 @@ class MouseBatteryApp(tk.Tk):
         self.geometry("404x540")
         self.resizable(False, False)
         self.configure(bg=BG_APP)
-        _apply_dark_titlebar(self)
+        _apply_titlebar_theme(self, dark=False)
 
         icon_path = r"C:\Program Files (x86)\Attack Shark Software\Icon.ico"
         if os.path.isfile(icon_path):
@@ -270,7 +270,8 @@ class MouseBatteryApp(tk.Tk):
             width=58,
             height=26,
             radius=8,
-            bg=BG_CARD_ALT,
+            bg=BG_CARD,
+            hover_bg="#E2E8F0",
             fg=TEXT_SECONDARY,
             font=("Segoe UI", 8, "bold"),
             command=self.toggle_mini_mode,
@@ -353,7 +354,7 @@ class MouseBatteryApp(tk.Tk):
             height=36,
             radius=10,
             bg=BG_CARD,
-            hover_bg=BG_CARD_ALT,
+            hover_bg="#E2E8F0",
             fg=TEXT_SECONDARY,
             command=self.cycle_interval,
         )
@@ -366,7 +367,7 @@ class MouseBatteryApp(tk.Tk):
             height=36,
             radius=10,
             bg=BG_CARD,
-            hover_bg=BG_CARD_ALT,
+            hover_bg="#E2E8F0",
             fg=TEXT_PRIMARY,
             command=self.toggle_alert,
         )
@@ -379,7 +380,7 @@ class MouseBatteryApp(tk.Tk):
             height=36,
             radius=10,
             bg=BG_CARD,
-            hover_bg=BG_CARD_ALT,
+            hover_bg="#E2E8F0",
             fg=TEXT_SECONDARY,
             command=self.toggle_pin,
         )
@@ -401,13 +402,13 @@ class MouseBatteryApp(tk.Tk):
 
         # Status Pill Badge
         if state == "disconnected":
-            b_bg, b_fg, dot = "#2A1519", COLOR_RED, COLOR_RED
+            b_bg, b_fg, dot = "#FEF2F2", "#DC2626", COLOR_RED
         elif is_charging:
-            b_bg, b_fg, dot = "#0F2933", COLOR_CYAN, COLOR_CYAN
+            b_bg, b_fg, dot = "#F0F9FF", "#0284C7", COLOR_CYAN
         elif pct is None:
-            b_bg, b_fg, dot = "#292211", COLOR_AMBER, COLOR_AMBER
+            b_bg, b_fg, dot = "#FFFBEB", "#D97706", COLOR_AMBER
         else:
-            b_bg, b_fg, dot = "#0F2922", COLOR_GREEN, COLOR_GREEN
+            b_bg, b_fg, dot = "#ECFDF5", "#059669", COLOR_GREEN
 
         pill_w = max(124, len(badge_text) * 8 + 34)
         px1 = 182 - pill_w // 2
