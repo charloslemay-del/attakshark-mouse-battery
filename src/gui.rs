@@ -1,19 +1,64 @@
 use crate::battery::{query_mouse_battery, BatteryInfo};
 use chrono::Local;
-use eframe::egui::{
-    self, Align, Color32, FontId, Layout, Pos2, Rect, Rounding, Stroke, Vec2,
-};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant};
 
-#[cfg(target_os = "windows")]
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EndPaint, GetDC, GetDeviceCaps, InvalidateRect, ReleaseDC, SelectObject, LOGPIXELSY,
+    PAINTSTRUCT, SRCCOPY,
+};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    FillModeAlternate, FontStyleBold, FontStyleRegular, GdipAddPathArc, GdipClosePathFigure,
+    GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreateFromHDC, GdipCreatePath,
+    GdipCreatePen1, GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
+    GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
+    GdipDeleteStringFormat, GdipDrawArc, GdipDrawPath, GdipDrawString, GdipFillEllipse,
+    GdipFillPath, GdipSetPenEndCap, GdipSetPenStartCap, GdipSetSmoothingMode,
+    GdipSetStringFormatAlign, GdipSetStringFormatLineAlign, GdipSetTextRenderingHint,
+    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBrush, GpFont, GpFontFamily,
+    GpGraphics, GpPath, GpPen, GpStringFormat, LineCapRound, SmoothingModeAntiAlias,
+    StringAlignmentCenter, StringAlignmentNear, TextRenderingHintClearTypeGridFit, UnitPixel,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-#[cfg(target_os = "windows")]
-use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
+    GetMessageW, KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONEXCLAMATION, MSG,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
+    WS_SYSMENU,
+};
+
+const WM_BATTERY_RESULT: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_AUTO_ID: usize = 1;
+
+const NORMAL_W: i32 = 404;
+const NORMAL_H: i32 = 540;
+const MINI_W: i32 = 260;
+const MINI_H: i32 = 94;
+
+const INTERVALS: [(&str, u32); 3] = [("Off", 0), ("1m", 60_000), ("5m", 300_000)];
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,127 +74,176 @@ struct CachedState {
     percentage: Option<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonId {
+    Theme,
+    Mini,
+    Expand,
+    Refresh,
+    Auto,
+    Alert,
+    Pin,
+}
+
+#[derive(Clone, Copy)]
+struct HitRect {
+    id: ButtonId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl HitRect {
+    fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
 struct Palette {
-    bg_app: Color32,
-    bg_card: Color32,
-    bg_card_alt: Color32,
-    border_card: Color32,
-    border_subtle: Color32,
-    text_primary: Color32,
-    text_secondary: Color32,
-    text_muted: Color32,
-    accent_orange: Color32,
-    accent_blue: Color32,
-    green: Color32,
-    amber: Color32,
-    red: Color32,
-    cyan: Color32,
-    track: Color32,
-    badge_ok: (Color32, Color32, Color32),
-    badge_chg: (Color32, Color32, Color32),
-    badge_wait: (Color32, Color32, Color32),
-    badge_disc: (Color32, Color32, Color32),
+    bg_app: u32,
+    bg_card: u32,
+    bg_card_alt: u32,
+    border_card: u32,
+    border_subtle: u32,
+    btn_hover: u32,
+    text_primary: u32,
+    text_secondary: u32,
+    text_muted: u32,
+    accent_orange: u32,
+    accent_orange_hover: u32,
+    accent_blue: u32,
+    accent_blue_hover: u32,
+    green: u32,
+    amber: u32,
+    red: u32,
+    cyan: u32,
+    track: u32,
+    badge_ok: (u32, u32, u32),
+    badge_chg: (u32, u32, u32),
+    badge_wait: (u32, u32, u32),
+    badge_disc: (u32, u32, u32),
+}
+
+const fn argb(r: u8, g: u8, b: u8) -> u32 {
+    0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
 }
 
 fn palette(mode: ThemeMode) -> Palette {
     match mode {
         ThemeMode::Light => Palette {
-            bg_app: Color32::from_rgb(0xF1, 0xF5, 0xF9),
-            bg_card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            bg_card_alt: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-            border_card: Color32::from_rgb(0xE2, 0xE8, 0xF0),
-            border_subtle: Color32::from_rgb(0xCB, 0xD5, 0xE1),
-            text_primary: Color32::from_rgb(0x0F, 0x17, 0x2A),
-            text_secondary: Color32::from_rgb(0x47, 0x55, 0x69),
-            text_muted: Color32::from_rgb(0x94, 0xA3, 0xB8),
-            accent_orange: Color32::from_rgb(0xFF, 0x6B, 0x2B),
-            accent_blue: Color32::from_rgb(0x25, 0x63, 0xEB),
-            green: Color32::from_rgb(0x10, 0xB9, 0x81),
-            amber: Color32::from_rgb(0xF5, 0x9E, 0x0B),
-            red: Color32::from_rgb(0xEF, 0x44, 0x44),
-            cyan: Color32::from_rgb(0x0E, 0xA5, 0xE9),
-            track: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+            bg_app: argb(0xF1, 0xF5, 0xF9),
+            bg_card: argb(0xFF, 0xFF, 0xFF),
+            bg_card_alt: argb(0xF8, 0xFA, 0xFC),
+            border_card: argb(0xE2, 0xE8, 0xF0),
+            border_subtle: argb(0xCB, 0xD5, 0xE1),
+            btn_hover: argb(0xE2, 0xE8, 0xF0),
+            text_primary: argb(0x0F, 0x17, 0x2A),
+            text_secondary: argb(0x47, 0x55, 0x69),
+            text_muted: argb(0x94, 0xA3, 0xB8),
+            accent_orange: argb(0xFF, 0x6B, 0x2B),
+            accent_orange_hover: argb(0xEA, 0x58, 0x0C),
+            accent_blue: argb(0x25, 0x63, 0xEB),
+            accent_blue_hover: argb(0x1D, 0x4E, 0xD8),
+            green: argb(0x10, 0xB9, 0x81),
+            amber: argb(0xF5, 0x9E, 0x0B),
+            red: argb(0xEF, 0x44, 0x44),
+            cyan: argb(0x0E, 0xA5, 0xE9),
+            track: argb(0xE2, 0xE8, 0xF0),
             badge_ok: (
-                Color32::from_rgb(0xEC, 0xFD, 0xF5),
-                Color32::from_rgb(0x05, 0x96, 0x69),
-                Color32::from_rgb(0x10, 0xB9, 0x81),
+                argb(0xEC, 0xFD, 0xF5),
+                argb(0x05, 0x96, 0x69),
+                argb(0x10, 0xB9, 0x81),
             ),
             badge_chg: (
-                Color32::from_rgb(0xF0, 0xF9, 0xFF),
-                Color32::from_rgb(0x02, 0x84, 0xC7),
-                Color32::from_rgb(0x0E, 0xA5, 0xE9),
+                argb(0xF0, 0xF9, 0xFF),
+                argb(0x02, 0x84, 0xC7),
+                argb(0x0E, 0xA5, 0xE9),
             ),
             badge_wait: (
-                Color32::from_rgb(0xFF, 0xFB, 0xEB),
-                Color32::from_rgb(0xD9, 0x77, 0x06),
-                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                argb(0xFF, 0xFB, 0xEB),
+                argb(0xD9, 0x77, 0x06),
+                argb(0xF5, 0x9E, 0x0B),
             ),
             badge_disc: (
-                Color32::from_rgb(0xFE, 0xF2, 0xF2),
-                Color32::from_rgb(0xDC, 0x26, 0x26),
-                Color32::from_rgb(0xEF, 0x44, 0x44),
+                argb(0xFE, 0xF2, 0xF2),
+                argb(0xDC, 0x26, 0x26),
+                argb(0xEF, 0x44, 0x44),
             ),
         },
         ThemeMode::Dark => Palette {
-            bg_app: Color32::from_rgb(0x0B, 0x0F, 0x17),
-            bg_card: Color32::from_rgb(0x13, 0x1A, 0x26),
-            bg_card_alt: Color32::from_rgb(0x1A, 0x22, 0x32),
-            border_card: Color32::from_rgb(0x1F, 0x29, 0x37),
-            border_subtle: Color32::from_rgb(0x2B, 0x35, 0x44),
-            text_primary: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-            text_secondary: Color32::from_rgb(0x94, 0xA3, 0xB8),
-            text_muted: Color32::from_rgb(0x64, 0x74, 0x8B),
-            accent_orange: Color32::from_rgb(0xF9, 0x73, 0x16),
-            accent_blue: Color32::from_rgb(0x3B, 0x82, 0xF6),
-            green: Color32::from_rgb(0x10, 0xB9, 0x81),
-            amber: Color32::from_rgb(0xF5, 0x9E, 0x0B),
-            red: Color32::from_rgb(0xEF, 0x44, 0x44),
-            cyan: Color32::from_rgb(0x06, 0xB6, 0xD4),
-            track: Color32::from_rgb(0x1E, 0x29, 0x3B),
+            bg_app: argb(0x0B, 0x0F, 0x17),
+            bg_card: argb(0x13, 0x1A, 0x26),
+            bg_card_alt: argb(0x1A, 0x22, 0x32),
+            border_card: argb(0x1F, 0x29, 0x37),
+            border_subtle: argb(0x2B, 0x35, 0x44),
+            btn_hover: argb(0x26, 0x31, 0x45),
+            text_primary: argb(0xF8, 0xFA, 0xFC),
+            text_secondary: argb(0x94, 0xA3, 0xB8),
+            text_muted: argb(0x64, 0x74, 0x8B),
+            accent_orange: argb(0xF9, 0x73, 0x16),
+            accent_orange_hover: argb(0xFB, 0x92, 0x3C),
+            accent_blue: argb(0x3B, 0x82, 0xF6),
+            accent_blue_hover: argb(0x60, 0xA5, 0xFA),
+            green: argb(0x10, 0xB9, 0x81),
+            amber: argb(0xF5, 0x9E, 0x0B),
+            red: argb(0xEF, 0x44, 0x44),
+            cyan: argb(0x06, 0xB6, 0xD4),
+            track: argb(0x1E, 0x29, 0x3B),
             badge_ok: (
-                Color32::from_rgb(0x0F, 0x29, 0x22),
-                Color32::from_rgb(0x10, 0xB9, 0x81),
-                Color32::from_rgb(0x10, 0xB9, 0x81),
+                argb(0x0F, 0x29, 0x22),
+                argb(0x10, 0xB9, 0x81),
+                argb(0x10, 0xB9, 0x81),
             ),
             badge_chg: (
-                Color32::from_rgb(0x0F, 0x29, 0x33),
-                Color32::from_rgb(0x06, 0xB6, 0xD4),
-                Color32::from_rgb(0x06, 0xB6, 0xD4),
+                argb(0x0F, 0x29, 0x33),
+                argb(0x06, 0xB6, 0xD4),
+                argb(0x06, 0xB6, 0xD4),
             ),
             badge_wait: (
-                Color32::from_rgb(0x29, 0x22, 0x11),
-                Color32::from_rgb(0xF5, 0x9E, 0x0B),
-                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                argb(0x29, 0x22, 0x11),
+                argb(0xF5, 0x9E, 0x0B),
+                argb(0xF5, 0x9E, 0x0B),
             ),
             badge_disc: (
-                Color32::from_rgb(0x2A, 0x15, 0x19),
-                Color32::from_rgb(0xEF, 0x44, 0x44),
-                Color32::from_rgb(0xEF, 0x44, 0x44),
+                argb(0x2A, 0x15, 0x19),
+                argb(0xEF, 0x44, 0x44),
+                argb(0xEF, 0x44, 0x44),
             ),
         },
     }
 }
 
-const INTERVALS: [(&str, u64); 3] = [("Off", 0), ("1m", 60), ("5m", 300)];
-
-pub struct BatteryApp {
+struct AppState {
+    hwnd: HWND,
+    scale: f32,
     theme: ThemeMode,
     always_on_top: bool,
     mini_mode: bool,
     low_alert_enabled: bool,
     low_alert_triggered: bool,
     interval_idx: usize,
-    last_refresh: Instant,
-    last_updated_str: String,
     is_fetching: bool,
+    last_updated_str: String,
     rx: Option<Receiver<BatteryInfo>>,
     last_info: Option<BatteryInfo>,
     history: Vec<(String, u8)>,
     cache_path: PathBuf,
+    hovered_btn: Option<ButtonId>,
+    tracking_mouse: bool,
+    hit_rects: Vec<HitRect>,
 }
 
-impl BatteryApp {
-    pub fn new() -> Self {
+thread_local! {
+    static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+impl AppState {
+    fn new(hwnd: HWND, scale: f32) -> Self {
         let local_app = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
         let cache_path = PathBuf::from(local_app)
             .join("MouseBatteryMonitor")
@@ -170,23 +264,25 @@ impl BatteryApp {
             }
         }
 
-        let mut app = Self {
+        Self {
+            hwnd,
+            scale,
             theme,
             always_on_top: false,
             mini_mode: false,
             low_alert_enabled: true,
             low_alert_triggered: false,
             interval_idx: 0,
-            last_refresh: Instant::now(),
-            last_updated_str: "--:--:--".to_string(),
             is_fetching: false,
+            last_updated_str: "--:--:--".to_string(),
             rx: None,
             last_info: None,
             history,
             cache_path,
-        };
-        app.trigger_refresh();
-        app
+            hovered_btn: None,
+            tracking_mouse: false,
+            hit_rects: Vec::new(),
+        }
     }
 
     fn save_state(&self, ts: Option<&str>, pct: Option<u8>) {
@@ -212,54 +308,131 @@ impl BatteryApp {
             return;
         }
         self.is_fetching = true;
-        self.last_refresh = Instant::now();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
+        let hwnd_val = self.hwnd as usize;
         thread::spawn(move || {
             let info = query_mouse_battery();
             let _ = tx.send(info);
+            unsafe {
+                PostMessageW(hwnd_val as HWND, WM_BATTERY_RESULT, 0, 0);
+            }
         });
+        self.invalidate();
     }
 
-    fn poll_worker(&mut self) {
-        if let Some(rx) = &self.rx {
-            if let Ok(info) = rx.try_recv() {
-                self.is_fetching = false;
-                self.rx = None;
-                let now = Local::now().format("%H:%M:%S").to_string();
-                self.last_updated_str = now.clone();
+    fn handle_result(&mut self) {
+        let Some(rx) = &self.rx else {
+            return;
+        };
+        if let Ok(info) = rx.try_recv() {
+            self.is_fetching = false;
+            self.rx = None;
+            let now = Local::now().format("%H:%M:%S").to_string();
+            self.last_updated_str = now.clone();
 
-                if info.connected {
-                    if let Some(pct) = info.percentage {
-                        if info.charging {
-                            self.low_alert_triggered = false;
-                        } else if pct <= 20 {
-                            if self.low_alert_enabled && !self.low_alert_triggered {
-                                self.low_alert_triggered = true;
-                                #[cfg(target_os = "windows")]
-                                unsafe {
-                                    MessageBeep(MB_ICONEXCLAMATION);
-                                }
+            if info.connected {
+                if let Some(pct) = info.percentage {
+                    if info.charging {
+                        self.low_alert_triggered = false;
+                    } else if pct <= 20 {
+                        if self.low_alert_enabled && !self.low_alert_triggered {
+                            self.low_alert_triggered = true;
+                            unsafe {
+                                MessageBeep(MB_ICONEXCLAMATION);
                             }
-                        } else {
-                            self.low_alert_triggered = false;
                         }
+                    } else {
+                        self.low_alert_triggered = false;
+                    }
 
-                        if self.history.last().map(|(_, p)| *p) != Some(pct) {
-                            self.history.push((now.clone(), pct));
-                            if self.history.len() > 20 {
-                                self.history.remove(0);
-                            }
-                            self.save_state(Some(&now), Some(pct));
+                    if self.history.last().map(|(_, p)| *p) != Some(pct) {
+                        self.history.push((now.clone(), pct));
+                        if self.history.len() > 20 {
+                            self.history.remove(0);
                         }
+                        self.save_state(Some(&now), Some(pct));
                     }
                 }
-                self.last_info = Some(info);
             }
+            self.last_info = Some(info);
+            self.invalidate();
         }
     }
 
-    fn color_for_pct(&self, p: &Palette, pct: Option<u8>, charging: bool) -> Color32 {
+    fn toggle_theme(&mut self) {
+        self.theme = match self.theme {
+            ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+        };
+        self.save_state(None, None);
+        apply_titlebar_theme(self.hwnd, self.theme == ThemeMode::Dark);
+        self.invalidate();
+    }
+
+    fn toggle_pin(&mut self) {
+        self.always_on_top = !self.always_on_top;
+        let insert_after = if self.always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOACTIVATE,
+            );
+        }
+        self.invalidate();
+    }
+
+    fn toggle_mini(&mut self) {
+        self.mini_mode = !self.mini_mode;
+        self.hovered_btn = None;
+        let (lw, lh) = if self.mini_mode {
+            (MINI_W, MINI_H)
+        } else {
+            (NORMAL_W, NORMAL_H)
+        };
+        let (ww, wh) = calc_window_size((lw as f32 * self.scale) as i32, (lh as f32 * self.scale) as i32);
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                0,
+                0,
+                ww,
+                wh,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        self.invalidate();
+    }
+
+    fn cycle_interval(&mut self) {
+        self.interval_idx = (self.interval_idx + 1) % INTERVALS.len();
+        let ms = INTERVALS[self.interval_idx].1;
+        unsafe {
+            KillTimer(self.hwnd, TIMER_AUTO_ID);
+            if ms > 0 {
+                SetTimer(self.hwnd, TIMER_AUTO_ID, ms, None);
+            }
+        }
+        self.invalidate();
+    }
+
+    fn invalidate(&self) {
+        unsafe {
+            InvalidateRect(self.hwnd, null(), 0);
+        }
+    }
+
+    fn color_for_pct(&self, p: &Palette, pct: Option<u8>, charging: bool) -> u32 {
         if charging {
             return p.cyan;
         }
@@ -271,604 +444,1014 @@ impl BatteryApp {
         }
     }
 
-    fn toggle_mini(&mut self, ctx: &egui::Context) {
-        self.mini_mode = !self.mini_mode;
-        let size = if self.mini_mode {
-            Vec2::new(260.0, 94.0)
-        } else {
-            Vec2::new(404.0, 540.0)
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    }
-
-    fn toggle_pin(&mut self, ctx: &egui::Context) {
-        self.always_on_top = !self.always_on_top;
-        let level = if self.always_on_top {
-            egui::WindowLevel::AlwaysOnTop
-        } else {
-            egui::WindowLevel::Normal
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-    }
-
-    fn toggle_theme(&mut self) {
-        self.theme = match self.theme {
-            ThemeMode::Light => ThemeMode::Dark,
-            ThemeMode::Dark => ThemeMode::Light,
-        };
-        self.save_state(None, None);
-    }
-
-    fn draw_arc_ring(
-        painter: &egui::Painter,
-        center: Pos2,
-        radius: f32,
-        start_deg: f32,
-        sweep_deg: f32,
-        stroke: Stroke,
-    ) {
-        let steps = ((sweep_deg.abs() / 3.0).ceil() as usize).max(2);
-        let pts: Vec<Pos2> = (0..=steps)
-            .map(|i| {
-                let frac = i as f32 / steps as f32;
-                let ang = (start_deg + sweep_deg * frac).to_radians();
-                Pos2::new(center.x + radius * ang.cos(), center.y - radius * ang.sin())
-            })
-            .collect();
-        painter.add(egui::Shape::line(pts, stroke));
-    }
-
-    fn pill_button(
-        ui: &mut egui::Ui,
-        label: &str,
-        size: Vec2,
-        bg: Color32,
-        fg: Color32,
-        border: Color32,
-    ) -> egui::Response {
-        let btn = egui::Button::new(egui::RichText::new(label).size(12.5).strong().color(fg))
-            .fill(bg)
-            .stroke(Stroke::new(1.0_f32, border))
-            .rounding(Rounding::same(10.0))
-            .min_size(size);
-        ui.add(btn)
-    }
-
-    fn render_mini(&mut self, ctx: &egui::Context, p: &Palette) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(p.bg_app).inner_margin(8.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(p.bg_card)
-                    .stroke(Stroke::new(1.0_f32, p.border_card))
-                    .rounding(Rounding::same(14.0))
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        let (pct, charging, status_str) = match &self.last_info {
-                            None => (None, false, "Checking...".to_string()),
-                            Some(info) if !info.connected => (None, false, "Disconnected".to_string()),
-                            Some(info) => {
-                                let conn = info
-                                    .connection_type
-                                    .clone()
-                                    .unwrap_or_else(|| "2.4G".to_string());
-                                if info.percentage.is_none() {
-                                    if info.source == "waiting_for_event" {
-                                        if let Some((_, last_p)) = self.history.last() {
-                                            (Some(*last_p), info.charging, "Last known".to_string())
-                                        } else {
-                                            (None, info.charging, "Waiting...".to_string())
-                                        }
-                                    } else {
-                                        (None, info.charging, "Sync...".to_string())
-                                    }
-                                } else if info.charging {
-                                    (info.percentage, true, "Charging".to_string())
-                                } else {
-                                    (info.percentage, false, conn)
-                                }
-                            }
-                        };
-
-                        let color = self.color_for_pct(p, pct, charging);
-                        ui.horizontal(|ui| {
-                            let pct_txt = pct.map(|v| format!("{v}%")).unwrap_or_else(|| "--%".into());
-                            ui.label(
-                                egui::RichText::new(pct_txt)
-                                    .font(FontId::proportional(24.0))
-                                    .strong()
-                                    .color(color),
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(status_str)
-                                    .size(12.5)
-                                    .color(p.text_secondary),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if Self::pill_button(
-                                    ui,
-                                    "Expand",
-                                    Vec2::new(56.0, 24.0),
-                                    p.bg_card_alt,
-                                    p.text_primary,
-                                    p.border_subtle,
-                                )
-                                .clicked()
-                                {
-                                    self.toggle_mini(ctx);
-                                }
-                            });
-                        });
-
-                        ui.add_space(6.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
-                        ui.painter()
-                            .rect_filled(rect, Rounding::same(4.0), p.track);
-                        if let Some(v) = pct {
-                            if v > 0 {
-                                let w = (rect.width() * (v as f32 / 100.0)).max(8.0);
-                                let fill_rect =
-                                    Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));
-                                ui.painter()
-                                    .rect_filled(fill_rect, Rounding::same(4.0), color);
-                            }
-                        }
-                    });
+    fn build_hit_rects(&mut self) {
+        self.hit_rects.clear();
+        if self.mini_mode {
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Expand,
+                x: 186.0,
+                y: 20.0,
+                w: 54.0,
+                h: 24.0,
             });
+        } else {
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Theme,
+                x: 264.0,
+                y: 16.0,
+                w: 58.0,
+                h: 26.0,
+            });
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Mini,
+                x: 328.0,
+                y: 16.0,
+                w: 56.0,
+                h: 26.0,
+            });
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Refresh,
+                x: 20.0,
+                y: 486.0,
+                w: 102.0,
+                h: 36.0,
+            });
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Auto,
+                x: 130.0,
+                y: 486.0,
+                w: 82.0,
+                h: 36.0,
+            });
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Alert,
+                x: 220.0,
+                y: 486.0,
+                w: 82.0,
+                h: 36.0,
+            });
+            self.hit_rects.push(HitRect {
+                id: ButtonId::Pin,
+                x: 310.0,
+                y: 486.0,
+                w: 74.0,
+                h: 36.0,
+            });
+        }
     }
 }
 
-impl eframe::App for BatteryApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_worker();
+fn apply_titlebar_theme(hwnd: HWND, dark: bool) {
+    let val: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20, // DWMWA_USE_IMMERSIVE_DARK_MODE
+            &val as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
 
-        let interval_secs = INTERVALS[self.interval_idx].1;
-        if interval_secs > 0 && self.last_refresh.elapsed() >= Duration::from_secs(interval_secs) {
-            self.trigger_refresh();
-        }
-        if self.is_fetching {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        } else if interval_secs > 0 {
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
+fn calc_window_size(client_w: i32, client_h: i32) -> (i32, i32) {
+    let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: client_w,
+        bottom: client_h,
+    };
+    unsafe {
+        AdjustWindowRectEx(&mut rc, style, 0, WS_EX_APPWINDOW);
+    }
+    (rc.right - rc.left, rc.bottom - rc.top)
+}
 
-        // Keyboard shortcuts
-        if ctx.input(|i| i.key_pressed(egui::Key::F5) || i.key_pressed(egui::Key::R)) {
-            self.trigger_refresh();
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::P)) {
-            self.toggle_pin(ctx);
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::M)) {
-            self.toggle_mini(ctx);
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::T)) {
-            self.toggle_theme();
-        }
+unsafe fn make_round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath {
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    let d = (r * 2.0).min(w).min(h);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    path
+}
 
-        let p = palette(self.theme);
+unsafe fn draw_round_box(
+    g: *mut GpGraphics,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    fill: u32,
+    border: Option<(u32, f32)>,
+) {
+    let path = make_round_path(x, y, w, h, r);
+    let mut brush: *mut GpBrush = null_mut();
+    GdipCreateSolidFill(fill, &mut brush as *mut *mut GpBrush as *mut _);
+    GdipFillPath(g, brush, path);
+    GdipDeleteBrush(brush);
 
-        if self.mini_mode {
-            self.render_mini(ctx, &p);
-            return;
-        }
+    if let Some((bd_col, bd_w)) = border {
+        let mut pen: *mut GpPen = null_mut();
+        GdipCreatePen1(bd_col, bd_w, UnitPixel, &mut pen);
+        GdipDrawPath(g, pen, path);
+        GdipDeletePen(pen);
+    }
+    GdipDeletePath(path);
+}
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(p.bg_app).inner_margin(20.0))
-            .show(ctx, |ui| {
-                // --- Header ---
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("ATTACK SHARK")
-                            .size(11.5)
-                            .strong()
-                            .color(p.accent_orange),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Self::pill_button(
-                            ui,
-                            "Mini",
-                            Vec2::new(54.0, 26.0),
-                            p.bg_card,
-                            p.text_secondary,
-                            p.border_subtle,
-                        )
-                        .clicked()
-                        {
-                            self.toggle_mini(ctx);
-                        }
-                        ui.add_space(6.0);
-                        let theme_label = match self.theme {
-                            ThemeMode::Light => "Dark",
-                            ThemeMode::Dark => "Light",
-                        };
-                        if Self::pill_button(
-                            ui,
-                            theme_label,
-                            Vec2::new(58.0, 26.0),
-                            p.bg_card,
-                            p.text_secondary,
-                            p.border_subtle,
-                        )
-                        .clicked()
-                        {
-                            self.toggle_theme();
-                        }
-                    });
-                });
+unsafe fn draw_text(
+    g: *mut GpGraphics,
+    family: *mut GpFontFamily,
+    text: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    size_px: f32,
+    bold: bool,
+    color: u32,
+    center: bool,
+) {
+    let style = if bold { FontStyleBold } else { FontStyleRegular };
+    let mut font: *mut GpFont = null_mut();
+    GdipCreateFont(family, size_px, style, UnitPixel, &mut font);
 
-                let model_title = match &self.last_info {
-                    Some(info) => {
-                        if info.model == "Attack Shark Mouse" {
-                            "Universal Wireless Mouse".to_string()
-                        } else if info.model.to_lowercase().starts_with("attack shark ") {
-                            info.model[13..].to_string()
+    let mut fmt: *mut GpStringFormat = null_mut();
+    GdipCreateStringFormat(0, 0, &mut fmt);
+    GdipSetStringFormatAlign(
+        fmt,
+        if center {
+            StringAlignmentCenter
+        } else {
+            StringAlignmentNear
+        },
+    );
+    GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+
+    let mut brush: *mut GpBrush = null_mut();
+    GdipCreateSolidFill(color, &mut brush as *mut *mut GpBrush as *mut _);
+
+    let wtext: Vec<u16> = OsStr::new(text).encode_wide().collect();
+    let rect = windows_sys::Win32::Graphics::GdiPlus::RectF {
+        X: x,
+        Y: y,
+        Width: w,
+        Height: h,
+    };
+    GdipDrawString(g, wtext.as_ptr(), wtext.len() as i32, font, &rect, fmt, brush);
+
+    GdipDeleteBrush(brush);
+    GdipDeleteStringFormat(fmt);
+    GdipDeleteFont(font);
+}
+
+unsafe fn draw_pill_btn(
+    g: *mut GpGraphics,
+    family: *mut GpFontFamily,
+    hr: &HitRect,
+    s: f32,
+    label: &str,
+    bg: u32,
+    fg: u32,
+    bd: u32,
+    font_px: f32,
+) {
+    draw_round_box(
+        g,
+        hr.x * s,
+        hr.y * s,
+        hr.w * s,
+        hr.h * s,
+        10.0 * s,
+        bg,
+        Some((bd, 1.0 * s)),
+    );
+    draw_text(
+        g,
+        family,
+        label,
+        hr.x * s,
+        hr.y * s,
+        hr.w * s,
+        hr.h * s,
+        font_px * s,
+        true,
+        fg,
+        true,
+    );
+}
+
+unsafe fn paint_window(state: &mut AppState) {
+    state.build_hit_rects();
+    let p = palette(state.theme);
+    let s = state.scale;
+
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(state.hwnd, &mut ps);
+
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(state.hwnd, &mut rc);
+    let cw = (rc.right - rc.left).max(1);
+    let ch = (rc.bottom - rc.top).max(1);
+
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, cw, ch);
+    let old_bmp = SelectObject(mem_dc, bmp);
+
+    let mut g: *mut GpGraphics = null_mut();
+    GdipCreateFromHDC(mem_dc, &mut g);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit);
+
+    // Clear background
+    let mut bg_brush: *mut GpBrush = null_mut();
+    GdipCreateSolidFill(p.bg_app, &mut bg_brush as *mut *mut GpBrush as *mut _);
+    windows_sys::Win32::Graphics::GdiPlus::GdipFillRectangle(
+        g,
+        bg_brush,
+        0.0,
+        0.0,
+        cw as f32,
+        ch as f32,
+    );
+    GdipDeleteBrush(bg_brush);
+
+    let mut family: *mut GpFontFamily = null_mut();
+    let fname = to_wide("Segoe UI");
+    GdipCreateFontFamilyFromName(fname.as_ptr(), null_mut(), &mut family);
+
+    if state.mini_mode {
+        draw_round_box(
+            g,
+            8.0 * s,
+            8.0 * s,
+            244.0 * s,
+            78.0 * s,
+            14.0 * s,
+            p.bg_card,
+            Some((p.border_card, 1.0 * s)),
+        );
+
+        let (pct, charging, status_str) = match &state.last_info {
+            None => (None, false, "Checking...".to_string()),
+            Some(info) if !info.connected => (None, false, "Disconnected".to_string()),
+            Some(info) => {
+                let conn = info
+                    .connection_type
+                    .clone()
+                    .unwrap_or_else(|| "2.4G".to_string());
+                if info.percentage.is_none() {
+                    if info.source == "waiting_for_event" {
+                        if let Some((_, last_p)) = state.history.last() {
+                            (Some(*last_p), info.charging, "Last known".to_string())
                         } else {
-                            info.model.clone()
+                            (None, info.charging, "Waiting...".to_string())
                         }
+                    } else {
+                        (None, info.charging, "Sync...".to_string())
                     }
-                    None => "Universal Wireless Mouse".to_string(),
-                };
-                ui.label(
-                    egui::RichText::new(model_title)
-                        .size(21.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-
-                ui.add_space(12.0);
-
-                // --- Determine display state ---
-                let (pct, charging, badge_text, subtext, badge_colors, conn_val, conn_sub) =
-                    match &self.last_info {
-                        None => (
-                            None,
-                            false,
-                            "CHECKING".to_string(),
-                            "Reading device...".to_string(),
-                            p.badge_wait,
-                            "--".to_string(),
-                            "Scanning HID...".to_string(),
-                        ),
-                        Some(info) if !info.connected => (
-                            None,
-                            false,
-                            "DISCONNECTED".to_string(),
-                            info.detail.clone(),
-                            p.badge_disc,
-                            "Offline".to_string(),
-                            "No dongle found".to_string(),
-                        ),
-                        Some(info) => {
-                            let conn = info
-                                .connection_type
-                                .clone()
-                                .unwrap_or_else(|| "2.4G Wireless".to_string());
-                            let conn_upper = conn.to_uppercase();
-                            match info.percentage {
-                                None => {
-                                    let b_txt = if info.charging {
-                                        format!("CHARGING ({conn_upper})")
-                                    } else if info.source == "waiting_for_event" {
-                                        "WAITING FOR SYNC".to_string()
-                                    } else {
-                                        conn_upper
-                                    };
-                                    let b_col = if info.charging {
-                                        p.badge_chg
-                                    } else {
-                                        p.badge_wait
-                                    };
-                                    if info.source == "waiting_for_event" {
-                                        if let Some((_, last_p)) = self.history.last() {
-                                            (
-                                                Some(*last_p),
-                                                info.charging,
-                                                b_txt,
-                                                "Cached reading — wake mouse to refresh".to_string(),
-                                                b_col,
-                                                conn,
-                                                "Cached state".to_string(),
-                                            )
-                                        } else {
-                                            (
-                                                None,
-                                                info.charging,
-                                                b_txt,
-                                                info.detail.clone(),
-                                                b_col,
-                                                conn,
-                                                "Waiting for HID".to_string(),
-                                            )
-                                        }
-                                    } else {
-                                        (
-                                            None,
-                                            info.charging,
-                                            b_txt,
-                                            info.detail.clone(),
-                                            b_col,
-                                            conn,
-                                            "Waiting for HID".to_string(),
-                                        )
-                                    }
-                                }
-                                Some(v) => {
-                                    if info.charging {
-                                        (
-                                            Some(v),
-                                            true,
-                                            format!("CHARGING ({conn_upper})"),
-                                            "Plugged in / Charging Dock (Direct HID)".to_string(),
-                                            p.badge_chg,
-                                            conn,
-                                            "Direct HID".to_string(),
-                                        )
-                                    } else {
-                                        (
-                                            Some(v),
-                                            false,
-                                            conn_upper,
-                                            "Operating on Battery (Direct HID)".to_string(),
-                                            p.badge_ok,
-                                            conn,
-                                            "Direct HID".to_string(),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    };
-
-                // --- Hero Gauge Card ---
-                egui::Frame::none()
-                    .fill(p.bg_card)
-                    .stroke(Stroke::new(1.0_f32, p.border_card))
-                    .rounding(Rounding::same(16.0))
-                    .inner_margin(16.0)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            // Status pill badge
-                            let (b_bg, b_fg, b_dot) = badge_colors;
-                            egui::Frame::none()
-                                .fill(b_bg)
-                                .rounding(Rounding::same(13.0))
-                                .inner_margin(egui::Margin::symmetric(12.0, 5.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (dot_rect, _) = ui.allocate_exact_size(
-                                            Vec2::splat(7.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(
-                                            dot_rect.center(),
-                                            3.5,
-                                            b_dot,
-                                        );
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(&badge_text)
-                                                .size(11.0)
-                                                .strong()
-                                                .color(b_fg),
-                                        );
-                                    });
-                                });
-
-                            ui.add_space(10.0);
-
-                            // Circular 270° Arc Gauge
-                            let (gauge_rect, _) = ui.allocate_exact_size(
-                                Vec2::new(176.0, 162.0),
-                                egui::Sense::hover(),
-                            );
-                            let painter = ui.painter();
-                            let center = Pos2::new(gauge_rect.center().x, gauge_rect.center().y + 4.0);
-                            let radius = 70.0;
-
-                            Self::draw_arc_ring(
-                                painter,
-                                center,
-                                radius,
-                                225.0,
-                                -270.0,
-                                Stroke::new(13.0_f32, p.track),
-                            );
-
-                            let gauge_color = self.color_for_pct(&p, pct, charging);
-                            if let Some(v) = pct {
-                                if v > 0 {
-                                    let sweep = -270.0 * (v.min(100) as f32 / 100.0);
-                                    Self::draw_arc_ring(
-                                        painter,
-                                        center,
-                                        radius,
-                                        225.0,
-                                        sweep,
-                                        Stroke::new(13.0_f32, gauge_color),
-                                    );
-                                }
-                            }
-
-                            let pct_str = pct.map(|v| format!("{v}%")).unwrap_or_else(|| "--%".into());
-                            painter.text(
-                                Pos2::new(center.x, center.y - 6.0),
-                                egui::Align2::CENTER_CENTER,
-                                pct_str,
-                                FontId::proportional(38.0),
-                                if pct.is_some() { gauge_color } else { p.text_muted },
-                            );
-                            let inner_sub = if charging {
-                                "Charging"
-                            } else if pct.is_some() {
-                                "On Battery"
-                            } else {
-                                ""
-                            };
-                            painter.text(
-                                Pos2::new(center.x, center.y + 26.0),
-                                egui::Align2::CENTER_CENTER,
-                                inner_sub,
-                                FontId::proportional(12.5),
-                                p.text_secondary,
-                            );
-
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(subtext)
-                                    .size(12.5)
-                                    .color(p.text_secondary),
-                            );
-                        });
-                    });
-
-                ui.add_space(12.0);
-
-                // --- Two-Column Metric Cards ---
-                let session_val = if self.history.len() >= 2 {
-                    let (_first_t, first_p) = &self.history[0];
-                    let (_, cur_p) = &self.history[self.history.len() - 1];
-                    let delta = *cur_p as i16 - *first_p as i16;
-                    let sign = if delta > 0 { "+" } else { "" };
-                    format!("{first_p}% -> {cur_p}% ({sign}{delta}%)")
-                } else if let Some((t0, p0)) = self.history.first() {
-                    format!("Start {p0}% ({t0})")
+                } else if info.charging {
+                    (info.percentage, true, "Charging".to_string())
                 } else {
-                    "--".to_string()
-                };
-                let session_sub = format!("Updated {}", self.last_updated_str);
+                    (info.percentage, false, conn)
+                }
+            }
+        };
 
-                ui.columns(2, |cols| {
-                    for (idx, (title, val, sub)) in [
-                        ("CONNECTION", conn_val.as_str(), conn_sub.as_str()),
-                        ("SESSION", session_val.as_str(), session_sub.as_str()),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        egui::Frame::none()
-                            .fill(p.bg_card)
-                            .stroke(Stroke::new(1.0_f32, p.border_card))
-                            .rounding(Rounding::same(14.0))
-                            .inner_margin(12.0)
-                            .show(&mut cols[idx], |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    egui::RichText::new(title)
-                                        .size(10.5)
-                                        .strong()
-                                        .color(p.text_muted),
-                                );
-                                ui.add_space(3.0);
-                                ui.label(
-                                    egui::RichText::new(val)
-                                        .size(13.5)
-                                        .strong()
-                                        .color(p.text_primary),
-                                );
-                                ui.add_space(2.0);
-                                ui.label(
-                                    egui::RichText::new(sub)
-                                        .size(11.5)
-                                        .color(p.text_secondary),
-                                );
-                            });
+        let col = state.color_for_pct(&p, pct, charging);
+        let pct_str = pct.map(|v| format!("{v}%")).unwrap_or_else(|| "--%".into());
+        draw_text(
+            g,
+            family,
+            &pct_str,
+            20.0 * s,
+            16.0 * s,
+            72.0 * s,
+            32.0 * s,
+            22.0 * s,
+            true,
+            col,
+            false,
+        );
+        draw_text(
+            g,
+            family,
+            &status_str,
+            92.0 * s,
+            18.0 * s,
+            90.0 * s,
+            28.0 * s,
+            12.0 * s,
+            false,
+            p.text_secondary,
+            false,
+        );
+
+        let exp_hr = state.hit_rects[0];
+        let exp_bg = if state.hovered_btn == Some(ButtonId::Expand) {
+            p.btn_hover
+        } else {
+            p.bg_card_alt
+        };
+        draw_pill_btn(
+            g,
+            family,
+            &exp_hr,
+            s,
+            "Expand",
+            exp_bg,
+            p.text_primary,
+            p.border_subtle,
+            11.0,
+        );
+
+        draw_round_box(
+            g,
+            20.0 * s,
+            60.0 * s,
+            220.0 * s,
+            9.0 * s,
+            4.5 * s,
+            p.track,
+            None,
+        );
+        if let Some(v) = pct {
+            if v > 0 {
+                let fw = (220.0 * (v as f32 / 100.0)).max(9.0);
+                draw_round_box(g, 20.0 * s, 60.0 * s, fw * s, 9.0 * s, 4.5 * s, col, None);
+            }
+        }
+    } else {
+        // --- Header ---
+        draw_text(
+            g,
+            family,
+            "ATTACK SHARK",
+            20.0 * s,
+            16.0 * s,
+            160.0 * s,
+            20.0 * s,
+            11.5 * s,
+            true,
+            p.accent_orange,
+            false,
+        );
+
+        let model_title = match &state.last_info {
+            Some(info) => {
+                if info.model == "Attack Shark Mouse" {
+                    "Universal Wireless Mouse".to_string()
+                } else if info.model.to_lowercase().starts_with("attack shark ") {
+                    info.model[13..].to_string()
+                } else {
+                    info.model.clone()
+                }
+            }
+            None => "Universal Wireless Mouse".to_string(),
+        };
+        draw_text(
+            g,
+            family,
+            &model_title,
+            20.0 * s,
+            38.0 * s,
+            300.0 * s,
+            30.0 * s,
+            21.0 * s,
+            true,
+            p.text_primary,
+            false,
+        );
+
+        let theme_label = if state.theme == ThemeMode::Light {
+            "Dark"
+        } else {
+            "Light"
+        };
+        for hr in &state.hit_rects {
+            match hr.id {
+                ButtonId::Theme => {
+                    let bg = if state.hovered_btn == Some(ButtonId::Theme) {
+                        p.btn_hover
+                    } else {
+                        p.bg_card
+                    };
+                    draw_pill_btn(g, family, hr, s, theme_label, bg, p.text_secondary, p.border_subtle, 11.5);
+                }
+                ButtonId::Mini => {
+                    let bg = if state.hovered_btn == Some(ButtonId::Mini) {
+                        p.btn_hover
+                    } else {
+                        p.bg_card
+                    };
+                    draw_pill_btn(g, family, hr, s, "Mini", bg, p.text_secondary, p.border_subtle, 11.5);
+                }
+                _ => {}
+            }
+        }
+
+        // --- State extraction ---
+        let (pct, charging, badge_text, subtext, badge_cols, conn_val, conn_sub) =
+            match &state.last_info {
+                None => (
+                    None,
+                    false,
+                    "CHECKING".to_string(),
+                    "Reading device...".to_string(),
+                    p.badge_wait,
+                    "--".to_string(),
+                    "Scanning HID...".to_string(),
+                ),
+                Some(info) if !info.connected => (
+                    None,
+                    false,
+                    "DISCONNECTED".to_string(),
+                    info.detail.clone(),
+                    p.badge_disc,
+                    "Offline".to_string(),
+                    "No dongle found".to_string(),
+                ),
+                Some(info) => {
+                    let conn = info
+                        .connection_type
+                        .clone()
+                        .unwrap_or_else(|| "2.4G Wireless".to_string());
+                    let conn_upper = conn.to_uppercase();
+                    match info.percentage {
+                        None => {
+                            let b_txt = if info.charging {
+                                format!("CHARGING ({conn_upper})")
+                            } else if info.source == "waiting_for_event" {
+                                "WAITING FOR SYNC".to_string()
+                            } else {
+                                conn_upper
+                            };
+                            let b_col = if info.charging {
+                                p.badge_chg
+                            } else {
+                                p.badge_wait
+                            };
+                            if info.source == "waiting_for_event" {
+                                if let Some((_, last_p)) = state.history.last() {
+                                    (
+                                        Some(*last_p),
+                                        info.charging,
+                                        b_txt,
+                                        "Cached reading — wake mouse to refresh".to_string(),
+                                        b_col,
+                                        conn,
+                                        "Cached state".to_string(),
+                                    )
+                                } else {
+                                    (
+                                        None,
+                                        info.charging,
+                                        b_txt,
+                                        info.detail.clone(),
+                                        b_col,
+                                        conn,
+                                        "Waiting for HID".to_string(),
+                                    )
+                                }
+                            } else {
+                                (
+                                    None,
+                                    info.charging,
+                                    b_txt,
+                                    info.detail.clone(),
+                                    b_col,
+                                    conn,
+                                    "Waiting for HID".to_string(),
+                                )
+                            }
+                        }
+                        Some(v) => {
+                            if info.charging {
+                                (
+                                    Some(v),
+                                    true,
+                                    format!("CHARGING ({conn_upper})"),
+                                    "Plugged in / Charging Dock (Direct HID)".to_string(),
+                                    p.badge_chg,
+                                    conn,
+                                    "Direct HID".to_string(),
+                                )
+                            } else {
+                                (
+                                    Some(v),
+                                    false,
+                                    conn_upper,
+                                    "Operating on Battery (Direct HID)".to_string(),
+                                    p.badge_ok,
+                                    conn,
+                                    "Direct HID".to_string(),
+                                )
+                            }
+                        }
                     }
-                });
+                }
+            };
 
-                ui.add_space(14.0);
+        // --- Hero Gauge Card ---
+        draw_round_box(
+            g,
+            20.0 * s,
+            84.0 * s,
+            364.0 * s,
+            286.0 * s,
+            16.0 * s,
+            p.bg_card,
+            Some((p.border_card, 1.0 * s)),
+        );
 
-                // --- Bottom Action Bar ---
-                ui.horizontal(|ui| {
-                    let refresh_txt = if self.is_fetching { "Reading..." } else { "Refresh" };
-                    if Self::pill_button(
-                        ui,
-                        refresh_txt,
-                        Vec2::new(98.0, 36.0),
-                        p.accent_orange,
-                        Color32::WHITE,
-                        p.accent_orange,
-                    )
-                    .clicked()
-                    {
-                        self.trigger_refresh();
-                    }
+        let (b_bg, b_fg, b_dot) = badge_cols;
+        let pill_w = ((badge_text.len() as f32) * 7.8 + 38.0).max(128.0);
+        let px = 202.0 - pill_w * 0.5;
+        draw_round_box(g, px * s, 102.0 * s, pill_w * s, 26.0 * s, 13.0 * s, b_bg, None);
 
-                    ui.add_space(6.0);
-                    let auto_txt = format!("Auto: {}", INTERVALS[self.interval_idx].0);
-                    if Self::pill_button(
-                        ui,
-                        &auto_txt,
-                        Vec2::new(82.0, 36.0),
-                        p.bg_card,
-                        p.text_secondary,
-                        p.border_subtle,
-                    )
-                    .clicked()
-                    {
-                        self.interval_idx = (self.interval_idx + 1) % INTERVALS.len();
-                    }
+        let mut dot_brush: *mut GpBrush = null_mut();
+        GdipCreateSolidFill(b_dot, &mut dot_brush as *mut *mut GpBrush as *mut _);
+        GdipFillEllipse(g, dot_brush, (px + 12.0) * s, 111.5 * s, 7.0 * s, 7.0 * s);
+        GdipDeleteBrush(dot_brush);
 
-                    ui.add_space(6.0);
-                    let alert_txt = if self.low_alert_enabled {
+        draw_text(
+            g,
+            family,
+            &badge_text,
+            (px + 20.0) * s,
+            102.0 * s,
+            (pill_w - 26.0) * s,
+            26.0 * s,
+            11.0 * s,
+            true,
+            b_fg,
+            true,
+        );
+
+        // 270-degree Circular Arc Gauge
+        let cx = 202.0 * s;
+        let cy = 228.0 * s;
+        let r = 72.0 * s;
+        let mut track_pen: *mut GpPen = null_mut();
+        GdipCreatePen1(p.track, 13.0 * s, UnitPixel, &mut track_pen);
+        GdipSetPenStartCap(track_pen, LineCapRound);
+        GdipSetPenEndCap(track_pen, LineCapRound);
+        GdipDrawArc(g, track_pen, cx - r, cy - r, r * 2.0, r * 2.0, 135.0, 270.0);
+        GdipDeletePen(track_pen);
+
+        let gauge_col = state.color_for_pct(&p, pct, charging);
+        if let Some(v) = pct {
+            if v > 0 {
+                let sweep = 270.0 * (v.min(100) as f32 / 100.0);
+                let mut val_pen: *mut GpPen = null_mut();
+                GdipCreatePen1(gauge_col, 13.0 * s, UnitPixel, &mut val_pen);
+                GdipSetPenStartCap(val_pen, LineCapRound);
+                GdipSetPenEndCap(val_pen, LineCapRound);
+                GdipDrawArc(g, val_pen, cx - r, cy - r, r * 2.0, r * 2.0, 135.0, sweep);
+                GdipDeletePen(val_pen);
+            }
+        }
+
+        let pct_str = pct.map(|v| format!("{v}%")).unwrap_or_else(|| "--%".into());
+        draw_text(
+            g,
+            family,
+            &pct_str,
+            100.0 * s,
+            192.0 * s,
+            204.0 * s,
+            48.0 * s,
+            40.0 * s,
+            true,
+            if pct.is_some() { gauge_col } else { p.text_muted },
+            true,
+        );
+
+        let inner_sub = if charging {
+            "Charging"
+        } else if pct.is_some() {
+            "On Battery"
+        } else {
+            ""
+        };
+        draw_text(
+            g,
+            family,
+            inner_sub,
+            100.0 * s,
+            242.0 * s,
+            204.0 * s,
+            20.0 * s,
+            12.5 * s,
+            false,
+            p.text_secondary,
+            true,
+        );
+
+        draw_text(
+            g,
+            family,
+            &subtext,
+            32.0 * s,
+            334.0 * s,
+            340.0 * s,
+            22.0 * s,
+            12.5 * s,
+            false,
+            p.text_secondary,
+            true,
+        );
+
+        // --- Two-Column Metric Cards ---
+        let session_val = if state.history.len() >= 2 {
+            let (_t0, p0) = &state.history[0];
+            let (_, p1) = &state.history[state.history.len() - 1];
+            let delta = *p1 as i16 - *p0 as i16;
+            let sign = if delta > 0 { "+" } else { "" };
+            format!("{p0}% -> {p1}% ({sign}{delta}%)")
+        } else if let Some((t0, p0)) = state.history.first() {
+            format!("Start {p0}% ({t0})")
+        } else {
+            "--".to_string()
+        };
+        let session_sub = format!("Updated {}", state.last_updated_str);
+
+        for (idx, (title, val, sub)) in [
+            ("CONNECTION", conn_val.as_str(), conn_sub.as_str()),
+            ("SESSION", session_val.as_str(), session_sub.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card_x = if idx == 0 { 20.0 } else { 208.0 };
+            draw_round_box(
+                g,
+                card_x * s,
+                384.0 * s,
+                176.0 * s,
+                84.0 * s,
+                14.0 * s,
+                p.bg_card,
+                Some((p.border_card, 1.0 * s)),
+            );
+            draw_text(
+                g,
+                family,
+                title,
+                (card_x + 14.0) * s,
+                396.0 * s,
+                148.0 * s,
+                16.0 * s,
+                10.5 * s,
+                true,
+                p.text_muted,
+                false,
+            );
+            draw_text(
+                g,
+                family,
+                val,
+                (card_x + 14.0) * s,
+                416.0 * s,
+                148.0 * s,
+                22.0 * s,
+                13.5 * s,
+                true,
+                p.text_primary,
+                false,
+            );
+            draw_text(
+                g,
+                family,
+                sub,
+                (card_x + 14.0) * s,
+                442.0 * s,
+                148.0 * s,
+                18.0 * s,
+                11.5 * s,
+                false,
+                p.text_secondary,
+                false,
+            );
+        }
+
+        // --- Bottom Action Bar ---
+        for hr in &state.hit_rects {
+            match hr.id {
+                ButtonId::Refresh => {
+                    let lbl = if state.is_fetching {
+                        "Reading..."
+                    } else {
+                        "Refresh"
+                    };
+                    let bg = if state.hovered_btn == Some(ButtonId::Refresh) {
+                        p.accent_orange_hover
+                    } else {
+                        p.accent_orange
+                    };
+                    draw_pill_btn(g, family, hr, s, lbl, bg, argb(0xFF, 0xFF, 0xFF), bg, 12.5);
+                }
+                ButtonId::Auto => {
+                    let lbl = format!("Auto: {}", INTERVALS[state.interval_idx].0);
+                    let bg = if state.hovered_btn == Some(ButtonId::Auto) {
+                        p.btn_hover
+                    } else {
+                        p.bg_card
+                    };
+                    draw_pill_btn(g, family, hr, s, &lbl, bg, p.text_secondary, p.border_subtle, 12.0);
+                }
+                ButtonId::Alert => {
+                    let lbl = if state.low_alert_enabled {
                         "Alert: On"
                     } else {
                         "Alert: Off"
                     };
-                    if Self::pill_button(
-                        ui,
-                        alert_txt,
-                        Vec2::new(82.0, 36.0),
-                        p.bg_card,
-                        if self.low_alert_enabled {
-                            p.text_primary
+                    let bg = if state.hovered_btn == Some(ButtonId::Alert) {
+                        p.btn_hover
+                    } else {
+                        p.bg_card
+                    };
+                    let fg = if state.low_alert_enabled {
+                        p.text_primary
+                    } else {
+                        p.text_muted
+                    };
+                    draw_pill_btn(g, family, hr, s, lbl, bg, fg, p.border_subtle, 12.0);
+                }
+                ButtonId::Pin => {
+                    let (lbl, bg, fg, bd) = if state.always_on_top {
+                        let b = if state.hovered_btn == Some(ButtonId::Pin) {
+                            p.accent_blue_hover
                         } else {
-                            p.text_muted
-                        },
-                        p.border_subtle,
-                    )
-                    .clicked()
-                    {
-                        self.low_alert_enabled = !self.low_alert_enabled;
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (pin_txt, pin_bg, pin_fg, pin_bd) = if self.always_on_top {
-                            ("Pinned", p.accent_blue, Color32::WHITE, p.accent_blue)
-                        } else {
-                            ("Pin", p.bg_card, p.text_secondary, p.border_subtle)
+                            p.accent_blue
                         };
-                        if Self::pill_button(
-                            ui,
-                            pin_txt,
-                            Vec2::new(72.0, 36.0),
-                            pin_bg,
-                            pin_fg,
-                            pin_bd,
-                        )
-                        .clicked()
-                        {
-                            self.toggle_pin(ctx);
-                        }
-                    });
-                });
+                        ("Pinned", b, argb(0xFF, 0xFF, 0xFF), b)
+                    } else {
+                        let b = if state.hovered_btn == Some(ButtonId::Pin) {
+                            p.btn_hover
+                        } else {
+                            p.bg_card
+                        };
+                        ("Pin", b, p.text_secondary, p.border_subtle)
+                    };
+                    draw_pill_btn(g, family, hr, s, lbl, bg, fg, bd, 12.0);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    GdipDeleteFontFamily(family);
+    GdipDeleteGraphics(g);
+
+    BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+
+    EndPaint(state.hwnd, &ps);
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let screen_dc = GetDC(hwnd);
+            let dpi = GetDeviceCaps(screen_dc, LOGPIXELSY as i32) as f32;
+            ReleaseDC(hwnd, screen_dc);
+            let scale = (dpi / 96.0).max(1.0);
+
+            let mut st = AppState::new(hwnd, scale);
+            apply_titlebar_theme(hwnd, st.theme == ThemeMode::Dark);
+            st.trigger_refresh();
+            STATE.with(|cell| {
+                *cell.borrow_mut() = Some(st);
             });
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    paint_window(st);
+                }
+            });
+            0
+        }
+        WM_BATTERY_RESULT => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.handle_result();
+                }
+            });
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_AUTO_ID {
+                STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        st.trigger_refresh();
+                    }
+                });
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let lx = (lparam & 0xFFFF) as i16 as f32;
+            let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if !st.tracking_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        TrackMouseEvent(&mut tme);
+                        st.tracking_mouse = true;
+                    }
+                    let px = lx / st.scale;
+                    let py = ly / st.scale;
+                    let hit = st.hit_rects.iter().find(|r| r.contains(px, py)).map(|r| r.id);
+                    if hit != st.hovered_btn {
+                        st.hovered_btn = hit;
+                        st.invalidate();
+                    }
+                }
+            });
+            0
+        }
+        WM_MOUSELEAVE => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.tracking_mouse = false;
+                    if st.hovered_btn.is_some() {
+                        st.hovered_btn = None;
+                        st.invalidate();
+                    }
+                }
+            });
+            0
+        }
+        WM_SETCURSOR => {
+            let over_btn = STATE.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .map(|st| st.hovered_btn.is_some())
+                    .unwrap_or(false)
+            });
+            if over_btn && ((lparam & 0xFFFF) as u32 == 1) {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let lx = (lparam & 0xFFFF) as i16 as f32;
+            let ly = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    let px = lx / st.scale;
+                    let py = ly / st.scale;
+                    if let Some(id) = st.hit_rects.iter().find(|r| r.contains(px, py)).map(|r| r.id)
+                    {
+                        match id {
+                            ButtonId::Theme => st.toggle_theme(),
+                            ButtonId::Mini | ButtonId::Expand => st.toggle_mini(),
+                            ButtonId::Refresh => st.trigger_refresh(),
+                            ButtonId::Auto => st.cycle_interval(),
+                            ButtonId::Alert => {
+                                st.low_alert_enabled = !st.low_alert_enabled;
+                                st.invalidate();
+                            }
+                            ButtonId::Pin => st.toggle_pin(),
+                        }
+                    }
+                }
+            });
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    match vk {
+                        0x74 | 0x52 => st.trigger_refresh(), // F5 or R
+                        0x50 => st.toggle_pin(),             // P
+                        0x4D => st.toggle_mini(),            // M
+                        0x54 => st.toggle_theme(),           // T
+                        _ => {}
+                    }
+                }
+            });
+            0
+        }
+        WM_CLOSE => {
+            windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_AUTO_ID);
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
 pub fn run_gui() {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([404.0, 540.0])
-            .with_resizable(false),
-        ..Default::default()
-    };
-    let _ = eframe::run_native(
-        "Attack Shark Battery Monitor",
-        options,
-        Box::new(|_cc| Ok(Box::new(BatteryApp::new()))),
-    );
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let mut gdi_token: usize = 0;
+        let startup = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: 0,
+            SuppressExternalCodecs: 0,
+        };
+        if GdiplusStartup(&mut gdi_token, &startup, null_mut()) != 0 {
+            return;
+        }
+
+        let hinstance = GetModuleHandleW(null());
+        let cls_name = to_wide("AttackSharkBatteryMonitorWnd");
+        let title = to_wide("Attack Shark Battery Monitor");
+
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: cls_name.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+
+        let screen_dc = GetDC(null_mut());
+        let dpi = GetDeviceCaps(screen_dc, LOGPIXELSY as i32) as f32;
+        ReleaseDC(null_mut(), screen_dc);
+        let scale = (dpi / 96.0).max(1.0);
+        let (ww, wh) = calc_window_size(
+            (NORMAL_W as f32 * scale) as i32,
+            (NORMAL_H as f32 * scale) as i32,
+        );
+
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let hwnd = CreateWindowExW(
+            WS_EX_APPWINDOW,
+            cls_name.as_ptr(),
+            title.as_ptr(),
+            style,
+            200,
+            160,
+            ww,
+            wh,
+            null_mut(),
+            null_mut(),
+            hinstance,
+            null(),
+        );
+
+        if !hwnd.is_null() {
+            let icon_path = to_wide(r"C:\Program Files (x86)\Attack Shark Software\Icon.ico");
+            let hicon = LoadImageW(
+                null_mut(),
+                icon_path.as_ptr(),
+                IMAGE_ICON,
+                0,
+                0,
+                LR_LOADFROMFILE | LR_DEFAULTSIZE,
+            );
+            if !hicon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, hicon as isize);
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, hicon as isize);
+            }
+
+            ShowWindow(hwnd, SW_SHOW);
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        GdiplusShutdown(gdi_token);
+    }
 }
