@@ -4,9 +4,13 @@ __pycache__/
 *$py.class
 *.egg-info/
 
+# Rust
+target/
+
 # PyInstaller / Build artifacts
 build/
 dist/
+dist_new/
 *.spec
 *.exe
 
