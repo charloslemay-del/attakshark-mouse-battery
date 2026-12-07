@@ -1,7 +1,8 @@
 """
-Modern Desktop GUI for Attack Shark X11SE Mouse Battery Monitor.
+Modern Dashboard GUI for Universal Attack Shark Mouse Battery Monitor.
 """
 
+import ctypes
 from datetime import datetime
 import json
 import os
@@ -15,6 +16,158 @@ from battery_reader import (
     query_mouse_battery,
 )
 
+# Palette
+BG_APP = "#0B0F17"
+BG_CARD = "#131A26"
+BG_CARD_ALT = "#1A2232"
+BORDER_CARD = "#1F2937"
+BORDER_SUBTLE = "#2B3544"
+TEXT_PRIMARY = "#F8FAFC"
+TEXT_SECONDARY = "#94A3B8"
+TEXT_MUTED = "#64748B"
+ACCENT_ORANGE = "#F97316"
+ACCENT_ORANGE_HOVER = "#FB923C"
+ACCENT_BLUE = "#3B82F6"
+COLOR_GREEN = "#10B981"
+COLOR_AMBER = "#F59E0B"
+COLOR_RED = "#EF4444"
+COLOR_CYAN = "#06B6D4"
+TRACK_RING = "#1E293B"
+
+
+def _enable_dpi_awareness():
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+
+def _apply_dark_titlebar(window):
+    try:
+        window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
+        val = ctypes.c_int(1)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)
+        )
+    except Exception:
+        pass
+
+
+def _draw_rounded_rect(canvas, x1, y1, x2, y2, r, **kwargs):
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+class RoundedButton(tk.Canvas):
+    """Crisp rounded pill button rendered on a Canvas with hover feedback."""
+
+    def __init__(
+        self,
+        parent,
+        text,
+        command=None,
+        width=92,
+        height=34,
+        radius=10,
+        bg=BG_CARD_ALT,
+        hover_bg="#263145",
+        fg=TEXT_PRIMARY,
+        border=BORDER_SUBTLE,
+        font=("Segoe UI", 9, "bold"),
+        parent_bg=BG_APP,
+    ):
+        super().__init__(
+            parent,
+            width=width,
+            height=height,
+            bg=parent_bg,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self._btn_w = width
+        self._btn_h = height
+        self._r = radius
+        self._bg = bg
+        self._hover_bg = hover_bg
+        self._fg = fg
+        self._border = border
+        self._text = text
+        self._font = font
+        self._command = command
+        self._disabled = False
+        self._hovered = False
+
+        self._redraw()
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+
+    def _redraw(self):
+        self.delete("all")
+        fill = self._hover_bg if (self._hovered and not self._disabled) else self._bg
+        fg = TEXT_MUTED if self._disabled else self._fg
+        _draw_rounded_rect(
+            self,
+            1,
+            1,
+            self._btn_w - 1,
+            self._btn_h - 1,
+            self._r,
+            fill=fill,
+            outline=self._border,
+            width=1,
+        )
+        self.create_text(
+            self._btn_w // 2,
+            self._btn_h // 2,
+            text=self._text,
+            fill=fg,
+            font=self._font,
+        )
+
+    def config_button(self, text=None, bg=None, hover_bg=None, fg=None, border=None, disabled=None):
+        if text is not None:
+            self._text = text
+        if bg is not None:
+            self._bg = bg
+        if hover_bg is not None:
+            self._hover_bg = hover_bg
+        if fg is not None:
+            self._fg = fg
+        if border is not None:
+            self._border = border
+        if disabled is not None:
+            self._disabled = disabled
+            self.config(cursor="" if disabled else "hand2")
+        self._redraw()
+
+    def _on_enter(self, _):
+        self._hovered = True
+        self._redraw()
+
+    def _on_leave(self, _):
+        self._hovered = False
+        self._redraw()
+
+    def _on_click(self, _):
+        if not self._disabled and self._command:
+            self._command()
+
 
 class MouseBatteryApp(tk.Tk):
     INTERVAL_OPTIONS = [
@@ -24,17 +177,21 @@ class MouseBatteryApp(tk.Tk):
     ]
 
     def __init__(self):
+        _enable_dpi_awareness()
         super().__init__()
 
-        self.title("Mouse Battery Monitor")
-        self.geometry("390x495")
+        self.title("Attack Shark Battery Monitor")
+        self.geometry("404x540")
         self.resizable(False, False)
-        self.configure(bg="#14181d")
+        self.configure(bg=BG_APP)
+        _apply_dark_titlebar(self)
 
-        try:
-            self.attributes("-alpha", 0.98)
-        except Exception:
-            pass
+        icon_path = r"C:\Program Files (x86)\Attack Shark Software\Icon.ico"
+        if os.path.isfile(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
 
         self.always_on_top = False
         self.mini_mode = False
@@ -45,7 +202,7 @@ class MouseBatteryApp(tk.Tk):
 
         self._after_id = None
         self._is_fetching = False
-        self.history = []  # list of (timestamp_str, pct)
+        self.history = []
         self.last_info = None
         self._cache_path = os.path.join(
             os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -93,32 +250,29 @@ class MouseBatteryApp(tk.Tk):
 
     def _build_ui(self):
         # --- Header ---
-        self.top_frame = tk.Frame(self, bg="#14181d", padx=20, pady=14)
+        self.top_frame = tk.Frame(self, bg=BG_APP, padx=20, pady=16)
         self.top_frame.pack(fill=tk.X)
 
-        header_row = tk.Frame(self.top_frame, bg="#14181d")
+        header_row = tk.Frame(self.top_frame, bg=BG_APP)
         header_row.pack(fill=tk.X)
 
         tk.Label(
             header_row,
             text="ATTACK SHARK",
-            font=("Segoe UI", 10, "bold"),
-            fg="#FF7A00",
-            bg="#14181d",
+            font=("Segoe UI", 9, "bold"),
+            fg=ACCENT_ORANGE,
+            bg=BG_APP,
         ).pack(side=tk.LEFT)
 
-        self.mini_btn = tk.Button(
+        self.mini_btn = RoundedButton(
             header_row,
             text="Mini",
-            font=("Segoe UI", 8),
-            bg="#21262D",
-            fg="#8B949E",
-            activebackground="#30363D",
-            activeforeground="#FFFFFF",
-            relief=tk.FLAT,
-            padx=8,
-            pady=2,
-            cursor="hand2",
+            width=58,
+            height=26,
+            radius=8,
+            bg=BG_CARD_ALT,
+            fg=TEXT_SECONDARY,
+            font=("Segoe UI", 8, "bold"),
             command=self.toggle_mini_mode,
         )
         self.mini_btn.pack(side=tk.RIGHT)
@@ -126,220 +280,221 @@ class MouseBatteryApp(tk.Tk):
         self.model_label = tk.Label(
             self.top_frame,
             text="Universal Wireless Mouse",
-            font=("Segoe UI", 15, "bold"),
-            fg="#FFFFFF",
-            bg="#14181d",
+            font=("Segoe UI", 16, "bold"),
+            fg=TEXT_PRIMARY,
+            bg=BG_APP,
         )
-        self.model_label.pack(anchor="w")
+        self.model_label.pack(anchor="w", pady=(2, 0))
 
-        # --- Main Card ---
-        self.card = tk.Frame(
+        # --- Hero Gauge Card ---
+        self.hero_canvas = tk.Canvas(
             self,
-            bg="#1E232A",
-            padx=20,
-            pady=20,
-            highlightthickness=1,
-            highlightbackground="#2D3540",
-        )
-        self.card.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 12))
-
-        self.status_badge = tk.Label(
-            self.card,
-            text="CHECKING...",
-            font=("Segoe UI", 9, "bold"),
-            fg="#8B949E",
-            bg="#262C36",
-            padx=10,
-            pady=4,
-        )
-        self.status_badge.pack(anchor="center", pady=(0, 12))
-
-        self.pct_label = tk.Label(
-            self.card,
-            text="--%",
-            font=("Segoe UI", 44, "bold"),
-            fg="#00E676",
-            bg="#1E232A",
-        )
-        self.pct_label.pack(anchor="center")
-
-        self.substatus_label = tk.Label(
-            self.card,
-            text="Reading device...",
-            font=("Segoe UI", 10),
-            fg="#A0AAB5",
-            bg="#1E232A",
-            wraplength=310,
-            justify=tk.CENTER,
-        )
-        self.substatus_label.pack(anchor="center", pady=(4, 14))
-
-        # Progress Bar
-        self.canvas_width = 300
-        self.canvas_height = 16
-        self.bar_canvas = tk.Canvas(
-            self.card,
-            width=self.canvas_width,
-            height=self.canvas_height,
-            bg="#161B22",
+            width=364,
+            height=268,
+            bg=BG_APP,
             highlightthickness=0,
         )
-        self.bar_canvas.pack(anchor="center", pady=(0, 12))
+        self.hero_canvas.pack(padx=20, pady=(0, 12))
+
+        self._draw_hero_gauge(None, False, "CHECKING", "Reading device...", "waiting")
 
         # Driver Action Button (shown only when driver needs to be opened/restored)
-        self.driver_btn = tk.Button(
-            self.card,
+        self.driver_btn = RoundedButton(
+            self,
             text="Open Attack Shark Driver",
-            font=("Segoe UI", 9, "bold"),
-            bg="#2D3540",
-            fg="#E6EDF3",
-            activebackground="#3B4452",
-            activeforeground="#FFFFFF",
-            relief=tk.FLAT,
-            padx=12,
-            pady=5,
-            cursor="hand2",
+            width=210,
+            height=32,
+            radius=10,
+            bg=BG_CARD_ALT,
+            fg=TEXT_PRIMARY,
             command=self._on_open_driver,
         )
 
-        # Metadata / History Row inside Card
-        self.meta_label = tk.Label(
-            self.card,
-            text="Last updated: --:--:--",
-            font=("Segoe UI", 9),
-            fg="#6E7681",
-            bg="#1E232A",
-        )
-        self.meta_label.pack(side=tk.BOTTOM, pady=(6, 0))
+        # --- Two-Column Metric Cards ---
+        self.metrics_frame = tk.Frame(self, bg=BG_APP, padx=20)
+        self.metrics_frame.pack(fill=tk.X, pady=(0, 12))
 
-        self.history_label = tk.Label(
-            self.card,
-            text="",
-            font=("Segoe UI", 9),
-            fg="#8B949E",
-            bg="#1E232A",
+        self.conn_card = tk.Canvas(
+            self.metrics_frame, width=176, height=84, bg=BG_APP, highlightthickness=0
         )
-        self.history_label.pack(side=tk.BOTTOM)
+        self.conn_card.pack(side=tk.LEFT)
 
-        # --- Bottom Controls ---
-        self.bottom_frame = tk.Frame(self, bg="#14181d", padx=20, pady=10)
+        self.session_card = tk.Canvas(
+            self.metrics_frame, width=176, height=84, bg=BG_APP, highlightthickness=0
+        )
+        self.session_card.pack(side=tk.RIGHT)
+
+        self._draw_metric_card(self.conn_card, "CONNECTION", "--", "Scanning HID...")
+        self._draw_metric_card(self.session_card, "SESSION", "--", "Updated --:--:--")
+
+        # --- Bottom Rounded Action Bar ---
+        self.bottom_frame = tk.Frame(self, bg=BG_APP, padx=20, pady=12)
         self.bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
 
-        self.refresh_btn = tk.Button(
+        self.refresh_btn = RoundedButton(
             self.bottom_frame,
             text="Refresh",
-            font=("Segoe UI", 10, "bold"),
-            bg="#FF7A00",
+            width=102,
+            height=36,
+            radius=10,
+            bg=ACCENT_ORANGE,
+            hover_bg=ACCENT_ORANGE_HOVER,
             fg="#FFFFFF",
-            activebackground="#E06900",
-            activeforeground="#FFFFFF",
-            relief=tk.FLAT,
-            padx=14,
-            pady=6,
-            cursor="hand2",
+            border=ACCENT_ORANGE,
+            font=("Segoe UI", 9, "bold"),
             command=self.refresh_battery,
         )
         self.refresh_btn.pack(side=tk.LEFT)
 
-        self.interval_btn = tk.Button(
+        self.interval_btn = RoundedButton(
             self.bottom_frame,
             text="Auto: Off",
-            font=("Segoe UI", 9),
-            bg="#21262D",
-            fg="#C9D1D9",
-            activebackground="#30363D",
-            activeforeground="#FFFFFF",
-            relief=tk.FLAT,
-            padx=10,
-            pady=6,
-            cursor="hand2",
+            width=82,
+            height=36,
+            radius=10,
+            bg=BG_CARD,
+            hover_bg=BG_CARD_ALT,
+            fg=TEXT_SECONDARY,
             command=self.cycle_interval,
         )
         self.interval_btn.pack(side=tk.LEFT, padx=(8, 0))
 
-        self.alert_btn = tk.Button(
+        self.alert_btn = RoundedButton(
             self.bottom_frame,
             text="Alert: On",
-            font=("Segoe UI", 9),
-            bg="#21262D",
-            fg="#C9D1D9",
-            activebackground="#30363D",
-            activeforeground="#FFFFFF",
-            relief=tk.FLAT,
-            padx=10,
-            pady=6,
-            cursor="hand2",
+            width=82,
+            height=36,
+            radius=10,
+            bg=BG_CARD,
+            hover_bg=BG_CARD_ALT,
+            fg=TEXT_PRIMARY,
             command=self.toggle_alert,
         )
         self.alert_btn.pack(side=tk.LEFT, padx=(8, 0))
 
-        self.pin_btn = tk.Button(
+        self.pin_btn = RoundedButton(
             self.bottom_frame,
             text="Pin",
-            font=("Segoe UI", 9),
-            bg="#21262D",
-            fg="#8B949E",
-            activebackground="#30363D",
-            activeforeground="#FFFFFF",
-            relief=tk.FLAT,
-            padx=10,
-            pady=6,
-            cursor="hand2",
+            width=74,
+            height=36,
+            radius=10,
+            bg=BG_CARD,
+            hover_bg=BG_CARD_ALT,
+            fg=TEXT_SECONDARY,
             command=self.toggle_pin,
         )
         self.pin_btn.pack(side=tk.RIGHT)
 
         # --- Mini Mode Frame (hidden by default) ---
-        self.mini_frame = tk.Frame(
-            self,
-            bg="#1E232A",
-            padx=12,
-            pady=10,
-            highlightthickness=1,
-            highlightbackground="#2D3540",
+        self.mini_frame = tk.Canvas(
+            self, width=248, height=82, bg=BG_APP, highlightthickness=0
         )
-        mini_top = tk.Frame(self.mini_frame, bg="#1E232A")
-        mini_top.pack(fill=tk.X)
+        self.mini_frame.bind("<Button-1>", self._on_mini_click)
+        self._draw_mini_card(None, False, "Checking...")
 
-        self.mini_pct_label = tk.Label(
-            mini_top,
-            text="--%",
-            font=("Segoe UI", 20, "bold"),
-            fg="#00E676",
-            bg="#1E232A",
+    def _draw_hero_gauge(self, pct, is_charging, badge_text, subtext, state="ok"):
+        c = self.hero_canvas
+        c.delete("all")
+        _draw_rounded_rect(
+            c, 1, 1, 363, 267, 16, fill=BG_CARD, outline=BORDER_CARD, width=1
         )
-        self.mini_pct_label.pack(side=tk.LEFT)
 
-        self.mini_status_label = tk.Label(
-            mini_top,
-            text="Checking...",
+        # Status Pill Badge
+        if state == "disconnected":
+            b_bg, b_fg, dot = "#2A1519", COLOR_RED, COLOR_RED
+        elif is_charging:
+            b_bg, b_fg, dot = "#0F2933", COLOR_CYAN, COLOR_CYAN
+        elif pct is None:
+            b_bg, b_fg, dot = "#292211", COLOR_AMBER, COLOR_AMBER
+        else:
+            b_bg, b_fg, dot = "#0F2922", COLOR_GREEN, COLOR_GREEN
+
+        pill_w = max(124, len(badge_text) * 8 + 34)
+        px1 = 182 - pill_w // 2
+        px2 = 182 + pill_w // 2
+        _draw_rounded_rect(c, px1, 16, px2, 42, 13, fill=b_bg, outline="", width=0)
+        c.create_oval(px1 + 12, 26, px1 + 18, 32, fill=dot, outline="")
+        c.create_text(
+            182 + 5, 29, text=badge_text, fill=b_fg, font=("Segoe UI", 8, "bold")
+        )
+
+        # Circular 270-degree Gauge Ring
+        cx, cy, r = 182, 136, 72
+        x1, y1, x2, y2 = cx - r, cy - r, cx + r, cy + r
+        c.create_arc(
+            x1, y1, x2, y2, start=225, extent=-270, style=tk.ARC, outline=TRACK_RING, width=13
+        )
+
+        color = self._color_for_pct(pct, is_charging)
+        if pct is not None and pct > 0:
+            sweep = -270.0 * (min(100, max(0, pct)) / 100.0)
+            c.create_arc(
+                x1, y1, x2, y2, start=225, extent=sweep, style=tk.ARC, outline=color, width=13
+            )
+
+        pct_str = "--%" if pct is None else f"{pct}%"
+        c.create_text(
+            cx, cy - 6, text=pct_str, fill=color if pct is not None else TEXT_MUTED,
+            font=("Segoe UI", 32, "bold"),
+        )
+        c.create_text(
+            cx, cy + 28,
+            text="Charging" if is_charging else ("On Battery" if pct is not None else ""),
+            fill=TEXT_SECONDARY,
             font=("Segoe UI", 9),
-            fg="#A0AAB5",
-            bg="#1E232A",
         )
-        self.mini_status_label.pack(side=tk.LEFT, padx=(10, 0))
 
-        tk.Button(
-            mini_top,
-            text="Expand",
-            font=("Segoe UI", 8),
-            bg="#21262D",
-            fg="#C9D1D9",
-            relief=tk.FLAT,
-            padx=6,
-            pady=2,
-            cursor="hand2",
-            command=self.toggle_mini_mode,
-        ).pack(side=tk.RIGHT)
-
-        self.mini_bar = tk.Canvas(
-            self.mini_frame,
-            width=216,
-            height=8,
-            bg="#161B22",
-            highlightthickness=0,
+        # Bottom substatus inside hero card
+        c.create_text(
+            182, 240, text=subtext, fill=TEXT_SECONDARY, font=("Segoe UI", 9), width=324
         )
-        self.mini_bar.pack(fill=tk.X, pady=(6, 0))
+
+    def _draw_metric_card(self, canvas, title, value, sub):
+        canvas.delete("all")
+        _draw_rounded_rect(
+            canvas, 1, 1, 175, 83, 14, fill=BG_CARD, outline=BORDER_CARD, width=1
+        )
+        canvas.create_text(
+            16, 20, text=title, anchor="w", fill=TEXT_MUTED, font=("Segoe UI", 8, "bold")
+        )
+        canvas.create_text(
+            16, 44, text=value, anchor="w", fill=TEXT_PRIMARY, font=("Segoe UI", 11, "bold")
+        )
+        canvas.create_text(
+            16, 65, text=sub, anchor="w", fill=TEXT_SECONDARY, font=("Segoe UI", 8)
+        )
+
+    def _draw_mini_card(self, pct, is_charging, status_text):
+        c = self.mini_frame
+        c.delete("all")
+        _draw_rounded_rect(
+            c, 1, 1, 247, 81, 14, fill=BG_CARD, outline=BORDER_CARD, width=1
+        )
+        color = self._color_for_pct(pct, is_charging)
+        pct_str = "--%" if pct is None else f"{pct}%"
+        c.create_text(
+            16, 28, text=pct_str, anchor="w",
+            fill=color if pct is not None else TEXT_MUTED,
+            font=("Segoe UI", 20, "bold"),
+        )
+        c.create_text(
+            88, 28, text=status_text, anchor="w", fill=TEXT_SECONDARY, font=("Segoe UI", 9)
+        )
+        # Expand pill in top-right of mini card
+        _draw_rounded_rect(
+            c, 182, 14, 234, 38, 8, fill=BG_CARD_ALT, outline=BORDER_SUBTLE, width=1
+        )
+        c.create_text(208, 26, text="Expand", fill=TEXT_PRIMARY, font=("Segoe UI", 8, "bold"))
+
+        # Smooth rounded progress bar
+        _draw_rounded_rect(c, 16, 56, 232, 65, 4, fill=TRACK_RING, outline="")
+        if pct is not None and pct > 0:
+            fw = max(10, int(216 * (pct / 100.0)))
+            _draw_rounded_rect(c, 16, 56, 16 + fw, 65, 4, fill=color, outline="")
+
+    def _on_mini_click(self, event):
+        if 180 <= event.x <= 236 and 12 <= event.y <= 40:
+            self.toggle_mini_mode()
 
     def _on_open_driver(self):
         if launch_or_focus_driver():
@@ -347,59 +502,60 @@ class MouseBatteryApp(tk.Tk):
 
     def _color_for_pct(self, pct, is_charging):
         if is_charging:
-            return "#00D2FF"
+            return COLOR_CYAN
         if pct is None:
-            return "#8B949E"
+            return TEXT_MUTED
         if pct > 45:
-            return "#00E676"
+            return COLOR_GREEN
         if pct > 20:
-            return "#FFD600"
-        return "#FF3D00"
-
-    def _draw_bar(self, canvas, width, height, percentage, is_charging):
-        canvas.delete("all")
-        canvas.create_rectangle(0, 0, width, height, fill="#232931", width=0)
-        if percentage is not None and percentage > 0:
-            fill_w = max(4, int((percentage / 100.0) * width))
-            color = self._color_for_pct(percentage, is_charging)
-            canvas.create_rectangle(0, 0, fill_w, height, fill=color, width=0)
+            return COLOR_AMBER
+        return COLOR_RED
 
     def toggle_pin(self):
         self.always_on_top = not self.always_on_top
         self.wm_attributes("-topmost", self.always_on_top)
         if self.always_on_top:
-            self.pin_btn.config(bg="#388BFD", fg="#FFFFFF", text="Pinned")
+            self.pin_btn.config_button(
+                text="Pinned", bg=ACCENT_BLUE, hover_bg="#60A5FA", fg="#FFFFFF", border=ACCENT_BLUE
+            )
         else:
-            self.pin_btn.config(bg="#21262D", fg="#8B949E", text="Pin")
+            self.pin_btn.config_button(
+                text="Pin", bg=BG_CARD, hover_bg=BG_CARD_ALT, fg=TEXT_SECONDARY, border=BORDER_SUBTLE
+            )
 
     def toggle_alert(self):
         self.low_alert_enabled = not self.low_alert_enabled
         if self.low_alert_enabled:
-            self.alert_btn.config(text="Alert: On", fg="#C9D1D9")
+            self.alert_btn.config_button(text="Alert: On", fg=TEXT_PRIMARY)
         else:
-            self.alert_btn.config(text="Alert: Off", fg="#6E7681")
+            self.alert_btn.config_button(text="Alert: Off", fg=TEXT_MUTED)
 
     def cycle_interval(self):
         self.interval_idx = (self.interval_idx + 1) % len(self.INTERVAL_OPTIONS)
         label, ms = self.INTERVAL_OPTIONS[self.interval_idx]
         self.refresh_interval_ms = ms
-        self.interval_btn.config(text=f"Auto: {label}")
+        self.interval_btn.config_button(text=f"Auto: {label}")
         self._schedule_next_refresh()
 
     def toggle_mini_mode(self):
         self.mini_mode = not self.mini_mode
         if self.mini_mode:
             self.top_frame.pack_forget()
-            self.card.pack_forget()
+            self.hero_canvas.pack_forget()
+            self.driver_btn.pack_forget()
+            self.metrics_frame.pack_forget()
             self.bottom_frame.pack_forget()
-            self.mini_frame.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
-            self.geometry("250x92")
+            self.mini_frame.pack(padx=6, pady=6)
+            self.geometry("260x94")
         else:
             self.mini_frame.pack_forget()
             self.top_frame.pack(fill=tk.X)
-            self.card.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 12))
+            self.hero_canvas.pack(padx=20, pady=(0, 12))
+            self.metrics_frame.pack(fill=tk.X, pady=(0, 12))
             self.bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
-            self.geometry("390x495")
+            self.geometry("404x540")
+            if self.last_info:
+                self._update_ui_with_info(self.last_info)
 
     def _schedule_next_refresh(self):
         if self._after_id is not None:
@@ -412,7 +568,7 @@ class MouseBatteryApp(tk.Tk):
         if self._is_fetching:
             return
         self._is_fetching = True
-        self.refresh_btn.config(state=tk.DISABLED, text="Reading...")
+        self.refresh_btn.config_button(text="Reading...", disabled=True)
         threading.Thread(target=self._fetch_battery_async, daemon=True).start()
 
     def _fetch_battery_async(self):
@@ -422,9 +578,8 @@ class MouseBatteryApp(tk.Tk):
     def _update_ui_with_info(self, info):
         self._is_fetching = False
         self.last_info = info
-        self.refresh_btn.config(state=tk.NORMAL, text="Refresh")
+        self.refresh_btn.config_button(text="Refresh", disabled=False)
         now_str = datetime.now().strftime("%H:%M:%S")
-        self.meta_label.config(text=f"Last updated: {now_str}")
 
         self.driver_btn.pack_forget()
 
@@ -438,109 +593,92 @@ class MouseBatteryApp(tk.Tk):
         self.model_label.config(text=subtitle)
 
         if not info["connected"]:
-            self.status_badge.config(text="DISCONNECTED", fg="#FF5252", bg="#3B1C1C")
-            self.pct_label.config(text="--%", fg="#6E7681")
-            self.substatus_label.config(text=info["detail"], fg="#8B949E")
-            self._draw_bar(self.bar_canvas, self.canvas_width, self.canvas_height, 0, False)
+            self._draw_hero_gauge(None, False, "DISCONNECTED", info["detail"], "disconnected")
+            self._draw_metric_card(self.conn_card, "CONNECTION", "Offline", "No dongle found")
+            self._draw_metric_card(self.session_card, "SESSION", "--", f"Updated {now_str}")
+            self._draw_mini_card(None, False, "Disconnected")
+            return
 
-            self.mini_pct_label.config(text="--%", fg="#6E7681")
-            self.mini_status_label.config(text="Disconnected", fg="#FF5252")
-            self._draw_bar(self.mini_bar, 216, 8, 0, False)
-        else:
-            pct = info["percentage"]
-            is_charging = info["charging"]
-            conn_label = (info.get("connection_type") or "2.4G Wireless").upper()
+        pct = info["percentage"]
+        is_charging = info["charging"]
+        conn_type = info.get("connection_type") or "2.4G Wireless"
+        conn_label = conn_type.upper()
 
-            if pct is None:
-                src_state = info.get("source")
-                badge_text = f"CHARGING ({conn_label})" if is_charging else (
-                    "WAITING FOR SYNC" if src_state == "waiting_for_event" else conn_label
+        if pct is None:
+            src_state = info.get("source")
+            badge_text = f"CHARGING ({conn_label})" if is_charging else (
+                "WAITING FOR SYNC" if src_state == "waiting_for_event" else conn_label
+            )
+            if src_state == "waiting_for_event" and self.history:
+                last_pct = self.history[-1][1]
+                self._draw_hero_gauge(
+                    last_pct, is_charging, badge_text,
+                    "Cached reading — wake mouse to refresh", "waiting"
                 )
-                badge_fg = "#00D2FF" if is_charging else "#FFD600"
-                badge_bg = "#102E3C" if is_charging else "#332B10"
-                self.status_badge.config(text=badge_text, fg=badge_fg, bg=badge_bg)
-
-                if src_state == "waiting_for_event" and self.history:
-                    last_pct = self.history[-1][1]
-                    self.pct_label.config(text=f"{last_pct}%", fg="#8B949E")
-                    self.substatus_label.config(text="Last known reading (waiting for update)", fg="#8B949E")
-                    self._draw_bar(self.bar_canvas, self.canvas_width, self.canvas_height, last_pct, is_charging)
-                    self.mini_pct_label.config(text=f"{last_pct}%", fg="#8B949E")
-                    self.mini_status_label.config(text="Last known", fg="#FFD600")
-                    self._draw_bar(self.mini_bar, 216, 8, last_pct, is_charging)
-                else:
-                    self.pct_label.config(text="N/A", fg="#8B949E")
-                    self.substatus_label.config(text=info["detail"], fg="#C9D1D9")
-                    self._draw_bar(self.bar_canvas, self.canvas_width, self.canvas_height, 0, False)
-                    if is_driver_installed() and src_state in (
-                        "waiting_for_event",
-                        "driver_not_running",
-                        "driver_minimized",
-                        "driver_covered",
-                    ):
-                        btn_text = (
-                            "Restore Attack Shark Driver"
-                            if src_state in ("driver_minimized", "driver_covered")
-                            else "Open Attack Shark Driver"
-                        )
-                        self.driver_btn.config(text=btn_text)
-                        self.driver_btn.pack(anchor="center", pady=(4, 0))
-                    self.mini_pct_label.config(text="N/A", fg="#8B949E")
-                    self.mini_status_label.config(text="Sync Driver", fg="#FFD600")
-                    self._draw_bar(self.mini_bar, 216, 8, 0, False)
+                self._draw_metric_card(self.conn_card, "CONNECTION", conn_type, "Cached state")
+                self._draw_metric_card(
+                    self.session_card, "SESSION", f"Last {last_pct}%", f"Updated {now_str}"
+                )
+                self._draw_mini_card(last_pct, is_charging, "Last known")
             else:
-                color = self._color_for_pct(pct, is_charging)
-                src = info.get("source")
-                src_tag = (
-                    "Direct HID Event"
-                    if src == "hid_event"
-                    else ("Direct HID" if src == "direct_hid" else "Driver Sync")
-                )
-                if is_charging:
-                    self.status_badge.config(text=f"CHARGING ({conn_label})", fg="#00D2FF", bg="#102E3C")
-                    self.substatus_label.config(text=f"Plugged in / Charging Dock ({src_tag})", fg="#79C0FF")
-                    self._low_alert_triggered = False
-                else:
-                    self.status_badge.config(text=conn_label, fg="#00E676", bg="#163828")
-                    self.substatus_label.config(text=f"Operating on Battery ({src_tag})", fg="#8B949E")
-                    if pct <= 20:
-                        if self.low_alert_enabled and not self._low_alert_triggered:
-                            self._low_alert_triggered = True
-                            try:
-                                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-                            except Exception:
-                                pass
-                    else:
-                        self._low_alert_triggered = False
-
-                self.pct_label.config(text=f"{pct}%", fg=color)
-                self._draw_bar(self.bar_canvas, self.canvas_width, self.canvas_height, pct, is_charging)
-
-                self.mini_pct_label.config(text=f"{pct}%", fg=color)
-                self.mini_status_label.config(
-                    text="Charging" if is_charging else conn_label.title(),
-                    fg="#79C0FF" if is_charging else "#8B949E",
-                )
-                self._draw_bar(self.mini_bar, 216, 8, pct, is_charging)
-
-                # Record history when percentage changes or on first reading
-                if not self.history or self.history[-1][1] != pct:
-                    self.history.append((now_str, pct))
-                    if len(self.history) > 20:
-                        self.history.pop(0)
-                    self._save_cached_reading(now_str, pct)
-
-                if len(self.history) >= 2:
-                    first_t, first_p = self.history[0]
-                    delta = pct - first_p
-                    sign = "+" if delta > 0 else ""
-                    self.history_label.config(
-                        text=f"Session: {first_p}% ({first_t}) -> {pct}% ({sign}{delta}%)"
+                self._draw_hero_gauge(None, is_charging, badge_text, info["detail"], "waiting")
+                self._draw_metric_card(self.conn_card, "CONNECTION", conn_type, "Waiting for HID")
+                self._draw_metric_card(self.session_card, "SESSION", "--", f"Updated {now_str}")
+                if not self.mini_mode and is_driver_installed() and src_state in (
+                    "waiting_for_event", "driver_not_running", "driver_minimized", "driver_covered"
+                ):
+                    btn_text = (
+                        "Restore Attack Shark Driver"
+                        if src_state in ("driver_minimized", "driver_covered")
+                        else "Open Attack Shark Driver"
                     )
-                elif len(self.history) == 1:
-                    self.history_label.config(text=f"Session start: {pct}% at {self.history[0][0]}")
+                    self.driver_btn.config_button(text=btn_text)
+                    self.driver_btn.pack(pady=(0, 8))
+                self._draw_mini_card(None, is_charging, "Sync Driver")
+            return
 
-        self._schedule_next_refresh()
+        src = info.get("source")
+        src_tag = (
+            "Direct HID Event"
+            if src == "hid_event"
+            else ("Direct HID" if src == "direct_hid" else "Driver Sync")
+        )
+        if is_charging:
+            badge_text = f"CHARGING ({conn_label})"
+            subtext = f"Plugged in / Charging Dock ({src_tag})"
+            self._low_alert_triggered = False
+        else:
+            badge_text = conn_label
+            subtext = f"Operating on Battery ({src_tag})"
+            if pct <= 20:
+                if self.low_alert_enabled and not self._low_alert_triggered:
+                    self._low_alert_triggered = True
+                    try:
+                        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                    except Exception:
+                        pass
+            else:
+                self._low_alert_triggered = False
+
+        self._draw_hero_gauge(pct, is_charging, badge_text, subtext, "ok")
+        self._draw_metric_card(self.conn_card, "CONNECTION", conn_type, src_tag)
+
+        if not self.history or self.history[-1][1] != pct:
+            self.history.append((now_str, pct))
+            if len(self.history) > 20:
+                self.history.pop(0)
+            self._save_cached_reading(now_str, pct)
+
+        if len(self.history) >= 2:
+            first_t, first_p = self.history[0]
+            delta = pct - first_p
+            sign = "+" if delta > 0 else ""
+            session_val = f"{first_p}% -> {pct}% ({sign}{delta}%)"
+        else:
+            session_val = f"Start {pct}% ({self.history[0][0]})"
+
+        self._draw_metric_card(self.session_card, "SESSION", session_val, f"Updated {now_str}")
+        self._draw_mini_card(pct, is_charging, "Charging" if is_charging else conn_type)
 
 
 def main():
