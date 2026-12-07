@@ -95,7 +95,6 @@ enum ButtonId {
     Refresh,
     Auto,
     Alert,
-    Pin,
 }
 
 #[derive(Clone, Copy)]
@@ -231,7 +230,6 @@ struct AppState {
     hwnd: HWND,
     scale: f32,
     theme: ThemeMode,
-    always_on_top: bool,
     mini_mode: bool,
     low_alert_enabled: bool,
     low_alert_triggered: bool,
@@ -282,7 +280,6 @@ impl AppState {
             hwnd,
             scale,
             theme,
-            always_on_top: false,
             mini_mode: false,
             low_alert_enabled: true,
             low_alert_triggered: false,
@@ -468,27 +465,6 @@ impl AppState {
         self.invalidate();
     }
 
-    fn toggle_pin(&mut self) {
-        self.always_on_top = !self.always_on_top;
-        let insert_after = if self.always_on_top {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
-        };
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                insert_after,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOACTIVATE,
-            );
-        }
-        self.invalidate();
-    }
-
     fn toggle_mini(&mut self) {
         self.mini_mode = !self.mini_mode;
         self.hovered_btn = None;
@@ -571,28 +547,21 @@ impl AppState {
                 id: ButtonId::Refresh,
                 x: 20.0,
                 y: 486.0,
-                w: 102.0,
+                w: 132.0,
                 h: 36.0,
             });
             self.hit_rects.push(HitRect {
                 id: ButtonId::Auto,
-                x: 130.0,
+                x: 162.0,
                 y: 486.0,
-                w: 82.0,
+                w: 106.0,
                 h: 36.0,
             });
             self.hit_rects.push(HitRect {
                 id: ButtonId::Alert,
-                x: 220.0,
+                x: 278.0,
                 y: 486.0,
-                w: 82.0,
-                h: 36.0,
-            });
-            self.hit_rects.push(HitRect {
-                id: ButtonId::Pin,
-                x: 310.0,
-                y: 486.0,
-                w: 74.0,
+                w: 106.0,
                 h: 36.0,
             });
         }
@@ -1281,24 +1250,6 @@ unsafe fn paint_window(state: &mut AppState) {
                     };
                     draw_pill_btn(g, family, hr, s, lbl, bg, fg, p.border_subtle, 12.0);
                 }
-                ButtonId::Pin => {
-                    let (lbl, bg, fg, bd) = if state.always_on_top {
-                        let b = if state.hovered_btn == Some(ButtonId::Pin) {
-                            p.accent_blue_hover
-                        } else {
-                            p.accent_blue
-                        };
-                        ("Pinned", b, argb(0xFF, 0xFF, 0xFF), b)
-                    } else {
-                        let b = if state.hovered_btn == Some(ButtonId::Pin) {
-                            p.btn_hover
-                        } else {
-                            p.bg_card
-                        };
-                        ("Pin", b, p.text_secondary, p.border_subtle)
-                    };
-                    draw_pill_btn(g, family, hr, s, lbl, bg, fg, bd, 12.0);
-                }
                 _ => {}
             }
         }
@@ -1583,7 +1534,6 @@ unsafe extern "system" fn wnd_proc(
                                 st.low_alert_enabled = !st.low_alert_enabled;
                                 st.invalidate();
                             }
-                            ButtonId::Pin => st.toggle_pin(),
                         }
                     }
                 }
@@ -1596,7 +1546,6 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     match vk {
                         0x74 | 0x52 => st.trigger_refresh(), // F5 or R
-                        0x50 => st.toggle_pin(),             // P
                         0x4D => st.toggle_mini(),            // M
                         0x54 => st.toggle_theme(),           // T
                         _ => {}
