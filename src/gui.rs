@@ -45,16 +45,16 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
+    GetMessageW, KillTimer, LoadCursorW, LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, ICONINFO, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON,
-    LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONEXCLAMATION, MF_SEPARATOR, MF_STRING, MSG,
-    SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, ICONINFO,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDNO, IDYES, IMAGE_ICON, LR_DEFAULTSIZE,
+    LR_LOADFROMFILE, MB_ICONEXCLAMATION, MB_ICONQUESTION, MB_YESNOCANCEL, MF_SEPARATOR,
+    MF_STRING, MSG, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
+    SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_APP, WM_CLOSE, WM_CREATE,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SYSCOMMAND, WM_TIMER,
+    WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const WM_BATTERY_RESULT: u32 = WM_APP + 1;
@@ -1555,7 +1555,21 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CLOSE => {
-            ShowWindow(hwnd, SW_HIDE);
+            let msg_txt = to_wide(
+                "Minimize to the system tray instead of quitting?\n\nYes = Minimize to tray\nNo = Quit app\nCancel = Stay open",
+            );
+            let title_txt = to_wide("Attack Shark Battery Monitor");
+            let res = MessageBoxW(
+                hwnd,
+                msg_txt.as_ptr(),
+                title_txt.as_ptr(),
+                MB_YESNOCANCEL | MB_ICONQUESTION,
+            );
+            if res == IDYES {
+                ShowWindow(hwnd, SW_HIDE);
+            } else if res == IDNO {
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            }
             0
         }
         WM_DESTROY => {
