@@ -1,6 +1,12 @@
-# Attack Shark X11SE — Mouse Battery Monitor
+# Attack Shark — Universal Mouse Battery Monitor
 
-A lightweight, standalone Windows desktop & CLI battery monitor for the **Attack Shark X11SE** wireless gaming mouse (`VID 0x1D57 / PID 0xFA60` 2.4G dongle and `PID 0x2125` Wired USB) — **no official Attack Shark software required**.
+A lightweight, standalone Windows desktop & CLI battery monitor for **Attack Shark wireless gaming mice** — **no official Attack Shark software or Python required**.
+
+### Supported Mouse Families
+- **Beken / Xenta (`VID 0x1D57`)**: X11SE *(hardware-verified)*, X11, X6, X3, R1, M8 (2.4G dongle & Wired USB)
+- **DriverCore (`VID 0x373E`)**: R5 Ultra & compatible models
+- **CompX / Areson (`VID 0x3554`, `0x25A7`)**: X3 Pro / Max, R2, R3 & compatible models
+- **Auto-Discovery**: Also detects any HID device whose USB product string contains `Attack Shark`.
 
 ---
 
@@ -34,9 +40,9 @@ A lightweight, standalone Windows desktop & CLI battery monitor for the **Attack
 ---
 
 ## HID Protocol Notes
-- **Target**: Attack Shark X11SE (`VID_1D57&PID_FA60` 2.4G receiver, `PID_2125` Wired USB)
-- **Query**: Sends `0x0C 0x0A 0x01 0xFE 0x01 0xFE` (64-byte Feature Report on `Col04`) while listening on `Col03` (5-byte Interrupt-IN).
-- **Response**: `[0x03, 0x07, <percentage>, <status_flag>, 0x0C]` on `Col03`, where byte 2 is the battery percentage (`0–100`).
+- **Beken (`VID 0x1D57`)**: Sends `0x0C 0x0A 0x01 0xFE 0x01 0xFE` (64-byte Feature Report on `Col04`) while listening on `Col03` (5-byte Interrupt-IN) for `[0x03, 0x07, <pct>, <flag>, 0x0C]`, `[0x03, 0x55|0xE5, 0x40, <state>, <pct>]`, or `0x85 0x60` step events.
+- **DriverCore (`VID 0x373E`)**: Reads 65-byte HID Feature Reports (`0x00` / `0x08` / `0x04`).
+- **CompX / Areson (`VID 0x3554` / `0x25A7`)**: Uses the 17-byte `GetPower` (`0x08 0x04`) feature request + `0x09` response.
 
 ---
 

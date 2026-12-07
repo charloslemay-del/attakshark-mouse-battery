@@ -1,7 +1,9 @@
 """
-Attack Shark X11SE Mouse Battery Reader
-Reads connection status, charging state, and battery gauge percentage
-from the mouse HID interface and Attack Shark driver software.
+Universal Attack Shark Mouse Battery Reader
+Reads connection status, charging state, and battery percentage directly
+over Windows HID across Attack Shark mouse families (Beken 0x1D57,
+DriverCore 0x373E, CompX/Areson 0x3554/0x25A7), with optional Attack Shark
+driver window fallback.
 """
 
 import ctypes
@@ -28,15 +30,36 @@ GENERIC_WRITE = 0x40000000
 FILE_SHARE_READ = 1
 FILE_SHARE_WRITE = 2
 OPEN_EXISTING = 3
+FILE_FLAG_OVERLAPPED = 0x40000000
 
-TARGET_VID = 0x1D57
-TARGET_PID_WIRELESS = 0xFA60
-TARGET_PID_WIRED = 0x2125
-TARGET_PID_WIRED_ALT = 0xFA65
-DEVICE_NAME = "Attack Shark X11SE"
+HID_DEVICE_CLASS_GUID = "{4d1e55b2-f16f-11cf-88cb-001111000030}"
+
+# Known Attack Shark USB Vendor IDs and wired PIDs
+BEKEN_VID = 0x1D57
+DRIVERCORE_VID = 0x373E
+COMPX_VIDS = (0x3554, 0x25A7)
+KNOWN_VIDS = (BEKEN_VID, DRIVERCORE_VID) + COMPX_VIDS
+
+# Known wired PIDs across Attack Shark models (X11SE, X11, X3, X6, R1, etc.)
+KNOWN_WIRED_PIDS = {
+    0x2125,  # X11SE Wired
+    0xFA55,  # X11 / X3 / X6 Wired
+    0xFA57,  # X3/X6 Wired alt
+    0xFA65,  # X11SE Wired alt
+}
+
+# Friendly names for generic dongle strings
+GENERIC_DONGLE_NAMES = {
+    "",
+    "2.4g wireless device",
+    "wireless gaming mouse",
+    "gaming mouse",
+    "usb receiver",
+}
+
+DEFAULT_DEVICE_NAME = "Attack Shark Mouse"
 DRIVER_EXE_PATH = r"C:\Program Files (x86)\Attack Shark Software\AttackShark.exe"
 MAX_GAUGE_WIDTH = 87.0
-FILE_FLAG_OVERLAPPED = 0x40000000
 
 
 class _OVERLAPPED(ctypes.Structure):
@@ -46,6 +69,15 @@ class _OVERLAPPED(ctypes.Structure):
         ("Offset", wintypes.DWORD),
         ("OffsetHigh", wintypes.DWORD),
         ("hEvent", wintypes.HANDLE),
+    ]
+
+
+class _HIDD_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("Size", wintypes.ULONG),
+        ("VendorID", wintypes.USHORT),
+        ("ProductID", wintypes.USHORT),
+        ("VersionNumber", wintypes.USHORT),
     ]
 
 
@@ -65,52 +97,148 @@ class _BITMAPINFOHEADER(ctypes.Structure):
     ]
 
 
-def find_mouse_hid_path(col="col04"):
-    """
-    Dynamically locates a vendor HID interface (e.g. col04 or col03) for the
-    Attack Shark X11SE (2.4G wireless dongle or wired USB).
-    Returns (path, connection_type) or (None, None).
-    """
-    guid = "{4d1e55b2-f16f-11cf-88cb-001111000030}"
+def _open_hid_handle(path, access, overlapped=False):
+    flags = FILE_FLAG_OVERLAPPED if overlapped else 0
+    h = kernel32.CreateFileW(
+        path,
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_EXISTING,
+        flags,
+        None,
+    )
+    if h == -1 or h == 0:
+        return None
+    return h
+
+
+def _get_hid_info(handle):
+    """Returns (vid, pid, product_string) for an open HID handle."""
+    attr = _HIDD_ATTRIBUTES(ctypes.sizeof(_HIDD_ATTRIBUTES))
+    vid, pid = 0, 0
+    if hid.HidD_GetAttributes(handle, ctypes.byref(attr)):
+        vid = attr.VendorID
+        pid = attr.ProductID
+    buf = ctypes.create_unicode_buffer(128)
+    name = ""
+    if hid.HidD_GetProductString(handle, buf, 256):
+        name = buf.value.strip()
+    return vid, pid, name
+
+
+def _format_model_name(vid, pid, raw_name):
+    """Builds a clean display name from the USB product string and VID/PID."""
+    clean = (raw_name or "").strip()
+    if clean.lower() not in GENERIC_DONGLE_NAMES:
+        if "attack" not in clean.lower():
+            return f"Attack Shark {clean}"
+        return clean
+    if vid == DRIVERCORE_VID:
+        return "Attack Shark (DriverCore)"
+    if vid in COMPX_VIDS:
+        return "Attack Shark (CompX)"
+    return DEFAULT_DEVICE_NAME
+
+
+def _infer_connection_type(pid, raw_name):
+    if pid in KNOWN_WIRED_PIDS or "wired" in (raw_name or "").lower():
+        return "Wired USB"
+    return "2.4G Wireless"
+
+
+def _enumerate_hid_paths():
+    """Yields all HID device interface paths from the Windows DeviceClasses key."""
     try:
         base_key = winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE,
-            f"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{guid}",
+            f"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{HID_DEVICE_CLASS_GUID}",
         )
     except Exception:
-        return None, None
-
-    targets = [
-        (f"vid_{TARGET_VID:04x}&pid_{TARGET_PID_WIRED:04x}", "Wired USB"),
-        (f"vid_{TARGET_VID:04x}&pid_{TARGET_PID_WIRED_ALT:04x}", "Wired USB"),
-        (f"vid_{TARGET_VID:04x}&pid_{TARGET_PID_WIRELESS:04x}", "2.4G Wireless"),
-    ]
-
-    access = GENERIC_READ if col.lower() == "col03" else (GENERIC_READ | GENERIC_WRITE)
+        return
 
     try:
         num_subkeys = winreg.QueryInfoKey(base_key)[0]
-        for target_id, conn_type in targets:
-            for i in range(num_subkeys):
-                sub_name = winreg.EnumKey(base_key, i)
-                sub_lower = sub_name.lower()
-                if target_id in sub_lower and col.lower() in sub_lower:
-                    path = sub_name.replace("##?#", "\\\\?\\")
-                    h = kernel32.CreateFileW(
-                        path,
-                        access,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        None,
-                        OPEN_EXISTING,
-                        0,
-                        None,
-                    )
-                    if h != -1 and h != 0:
-                        kernel32.CloseHandle(h)
-                        return path, conn_type
+        for i in range(num_subkeys):
+            sub_name = winreg.EnumKey(base_key, i)
+            yield sub_name, sub_name.replace("##?#", "\\\\?\\")
     finally:
         base_key.Close()
 
+
+def find_attack_shark_devices():
+    """
+    Scans Windows HID interfaces for any connected Attack Shark mouse
+    (Beken 0x1D57, DriverCore 0x373E, CompX/Areson 0x3554/0x25A7, or
+    any device whose USB product string contains 'Attack Shark').
+    Returns a list of device dicts sorted with Wired USB first, then 2.4G.
+    """
+    found = []
+    for sub_name, path in _enumerate_hid_paths():
+        sub_lower = sub_name.lower()
+        is_known_vid = any(f"vid_{v:04x}" in sub_lower for v in KNOWN_VIDS)
+        # Only probe vendor collections or named devices to avoid unrelated peripherals
+        if not is_known_vid and "col" not in sub_lower:
+            continue
+
+        is_col03 = "col03" in sub_lower
+        access = GENERIC_READ if is_col03 else (GENERIC_READ | GENERIC_WRITE)
+        h = _open_hid_handle(path, access)
+        if not h and access != GENERIC_READ:
+            h = _open_hid_handle(path, GENERIC_READ)
+        if not h:
+            continue
+
+        try:
+            vid, pid, raw_name = _get_hid_info(h)
+        finally:
+            kernel32.CloseHandle(h)
+
+        is_named_as = "attack shark" in raw_name.lower() or "attackshark" in raw_name.lower()
+        if vid not in KNOWN_VIDS and not is_named_as:
+            continue
+
+        family = "generic"
+        if vid == BEKEN_VID:
+            family = "beken"
+        elif vid == DRIVERCORE_VID:
+            family = "drivercore"
+        elif vid in COMPX_VIDS:
+            family = "compx"
+
+        conn_type = _infer_connection_type(pid, raw_name)
+        found.append(
+            {
+                "path": path,
+                "sub_lower": sub_lower,
+                "vid": vid,
+                "pid": pid,
+                "family": family,
+                "raw_name": raw_name,
+                "model": _format_model_name(vid, pid, raw_name),
+                "connection_type": conn_type,
+            }
+        )
+
+    # Prefer Wired USB over 2.4G Wireless, and Col04 over other interfaces
+    found.sort(
+        key=lambda d: (
+            0 if d["connection_type"] == "Wired USB" else 1,
+            0 if "col04" in d["sub_lower"] else (1 if "col03" in d["sub_lower"] else 2),
+        )
+    )
+    return found
+
+
+def find_mouse_hid_path(col="col04"):
+    """
+    Backward-compatible helper to locate a specific HID collection (e.g. col04 or col03)
+    for a connected Attack Shark mouse. Returns (path, connection_type) or (None, None).
+    """
+    col_lower = col.lower()
+    for dev in find_attack_shark_devices():
+        if col_lower in dev["sub_lower"]:
+            return dev["path"], dev["connection_type"]
     return None, None
 
 
@@ -224,8 +352,6 @@ def read_battery_from_driver():
     try:
         img = Image.frombuffer("RGBA", (w, h), bytes(buf), "raw", "BGRA", 0, 1)
 
-        # Dynamically locate the white 108x52 battery shell (power_1.png)
-        # anywhere in the left sidebar (handles collapsed/expanded panels).
         search_x1 = 20
         search_x2 = min(280, w)
         white_rows = []
@@ -241,13 +367,13 @@ def read_battery_from_driver():
         if not white_rows:
             return None, "driver_covered"
 
-        # Find top and bottom horizontal borders of the ~52px-tall battery shell
         top_y = white_rows[0][0]
         bot_y = None
         for r_y, _, _ in reversed(white_rows):
             if 44 <= (r_y - top_y) <= 56:
                 bot_y = r_y
                 break
+
         if bot_y is None:
             return None, "driver_covered"
 
@@ -255,7 +381,6 @@ def read_battery_from_driver():
         shell_x1 = min(r[1] for r in shell_rows)
         shell_x2 = max(r[2] for r in shell_rows)
 
-        # Measure gradient fill strictly inside the battery shell interior
         fill_xs = []
         for x in range(shell_x1 + 4, max(shell_x1 + 5, shell_x2 - 8)):
             for y in range(top_y + 4, max(top_y + 5, bot_y - 3)):
@@ -273,14 +398,66 @@ def read_battery_from_driver():
         return None, "driver_read_error"
 
 
-def query_hid_status(device_path):
+def _parse_beken_input_packet(pkt):
     """
-    Queries the mouse directly via Col04 SetFeature (0x0C 0x0A 0x01 0xFE 0x01 0xFE)
-    while listening on Col03 for the immediate [3, 7, pct, flag, 12] response.
-    Returns (is_charging, percentage_or_None).
+    Parses Beken/Xenta Col03 5-byte battery packets across Attack Shark models
+    (X11SE, X11, X6, X3, R1). Returns (is_charging, pct_or_None).
     """
-    col3_path, _ = find_mouse_hid_path("col03")
-    h3 = -1
+    if len(pkt) < 5:
+        return False, None
+
+    # X11SE / newer X11: [0x03, 0x07, pct, flag, 0x0C]
+    if pkt[0] == 0x03 and pkt[1] == 0x07 and pkt[4] == 0x0C:
+        return (pkt[3] != 0), min(100, max(0, pkt[2]))
+
+    # X3 / X6 / X11 / R1: [0x03, 0x55|0xE5, 0x40, state, pct]
+    if pkt[0] == 0x03 and pkt[1] in (0x55, 0xE5) and pkt[2] == 0x40:
+        return (pkt[3] == 0x03), min(100, max(0, pkt[4]))
+
+    # 10%-step event: [0x85, 0x60, step(1..10), 0x00]
+    start = 0 if pkt[0] == 0x85 else (1 if pkt[1] == 0x85 else -1)
+    if start != -1 and len(pkt) >= start + 4:
+        cmd = pkt[start + 1]
+        val = (pkt[start + 3] << 8) | pkt[start + 2]
+        if cmd == 0x60 and 1 <= val <= 10:
+            return False, val * 10
+
+    return False, None
+
+
+def _read_single_input_report(path, report_len=5, timeout_ms=400):
+    """Reads one overlapped input report from an HID interface and closes immediately."""
+    h = _open_hid_handle(path, GENERIC_READ, overlapped=True)
+    if not h:
+        return None
+    h_event = kernel32.CreateEventW(None, True, False, None)
+    try:
+        ov = _OVERLAPPED()
+        ov.hEvent = h_event
+        buf = (ctypes.c_ubyte * report_len)()
+        rb = wintypes.DWORD(0)
+        ok = kernel32.ReadFile(h, ctypes.byref(buf), report_len, ctypes.byref(rb), ctypes.byref(ov))
+        if ok:
+            return bytes(buf[: rb.value])
+        if kernel32.GetLastError() == 997:
+            if kernel32.WaitForSingleObject(h_event, timeout_ms) == 0:
+                if kernel32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(rb), False):
+                    return bytes(buf[: rb.value])
+            else:
+                kernel32.CancelIo(h)
+    finally:
+        if h_event:
+            kernel32.CloseHandle(h_event)
+        kernel32.CloseHandle(h)
+    return None
+
+
+def _query_beken_hid(col4_path, col3_path):
+    """
+    Queries a Beken-based Attack Shark mouse (VID 0x1D57) via Col04 SetFeature
+    (0x0C 0x0A 0x01 0xFE 0x01 0xFE) while listening on Col03.
+    """
+    h3 = None
     h_event = None
     ov = None
     buf3 = None
@@ -288,16 +465,8 @@ def query_hid_status(device_path):
     read_pending = False
 
     if col3_path:
-        h3 = kernel32.CreateFileW(
-            col3_path,
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            None,
-        )
-        if h3 != -1 and h3 != 0:
+        h3 = _open_hid_handle(col3_path, GENERIC_READ, overlapped=True)
+        if h3:
             h_event = kernel32.CreateEventW(None, True, False, None)
             ov = _OVERLAPPED()
             ov.hEvent = h_event
@@ -308,17 +477,9 @@ def query_hid_status(device_path):
             if ok_r or kernel32.GetLastError() == 997:
                 read_pending = True
 
-    h4 = kernel32.CreateFileW(
-        device_path,
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        None,
-        OPEN_EXISTING,
-        0,
-        None,
-    )
-    if h4 == -1 or h4 == 0:
-        if h3 != -1 and h3 != 0:
+    h4 = _open_hid_handle(col4_path, GENERIC_READ | GENERIC_WRITE)
+    if not h4:
+        if h3:
             if read_pending:
                 kernel32.CancelIo(h3)
             if h_event:
@@ -336,13 +497,7 @@ def query_hid_status(device_path):
                     if kernel32.GetOverlappedResult(
                         h3, ctypes.byref(ov), ctypes.byref(rb), False
                     ) and rb.value >= 5:
-                        pkt = bytes(buf3)
-                        if pkt[0] == 0x03 and pkt[1] == 0x07 and pkt[4] == 0x0C:
-                            pct = min(100, max(0, pkt[2]))
-                            if pkt[3] != 0:
-                                is_charging = True
-                        elif pkt[0] == 0x03 and pkt[1] == 0x55 and pkt[2] == 0x40:
-                            pct = min(100, max(0, pkt[4]))
+                        is_charging, pct = _parse_beken_input_packet(bytes(buf3))
                 else:
                     kernel32.CancelIo(h3)
 
@@ -356,7 +511,7 @@ def query_hid_status(device_path):
                         is_charging = True
     finally:
         kernel32.CloseHandle(h4)
-        if h3 != -1 and h3 != 0:
+        if h3:
             if h_event:
                 kernel32.CloseHandle(h_event)
             kernel32.CloseHandle(h3)
@@ -364,10 +519,68 @@ def query_hid_status(device_path):
     return is_charging, pct
 
 
+def _query_drivercore_hid(devices):
+    """
+    Safely queries DriverCore/Lamzu-style Attack Shark mice (VID 0x373E, e.g. R5 Ultra)
+    using read-only HidD_GetFeature on Report ID 0x00 (65 bytes).
+    """
+    for dev in devices:
+        h = _open_hid_handle(dev["path"], GENERIC_READ | GENERIC_WRITE) or _open_hid_handle(
+            dev["path"], GENERIC_READ
+        )
+        if not h:
+            continue
+        try:
+            for report_id in (0x00, 0x08, 0x04):
+                buf = (ctypes.c_ubyte * 65)()
+                buf[0] = report_id
+                if hid.HidD_GetFeature(h, ctypes.byref(buf), 65):
+                    data = bytes(buf)
+                    # Typical layout: [report_id, cmd/status, pct, charging_flag, ...]
+                    if 1 <= data[2] <= 100 and data[3] in (0, 1, 2, 3):
+                        return (data[3] != 0), data[2]
+        finally:
+            kernel32.CloseHandle(h)
+    return False, None
+
+
+def _query_compx_hid(devices):
+    """
+    Queries CompX / Areson Attack Shark mice (VID 0x3554 / 0x25A7, e.g. X3 Pro, R2)
+    using the read-only GetPower feature request (0x08 0x04 ... checksum).
+    """
+    for dev in devices:
+        h = _open_hid_handle(dev["path"], GENERIC_READ | GENERIC_WRITE)
+        if not h:
+            continue
+        try:
+            req = (ctypes.c_ubyte * 17)()
+            req[0] = 0x08
+            req[1] = 0x04
+            req[16] = (0x55 - sum(req[:16])) & 0xFF
+            if hid.HidD_SetFeature(h, ctypes.byref(req), 17):
+                time.sleep(0.03)
+                resp = (ctypes.c_ubyte * 17)()
+                resp[0] = 0x09
+                if hid.HidD_GetFeature(h, ctypes.byref(resp), 17) and resp[1] == 0x04:
+                    raw_lvl = resp[6]
+                    pct = raw_lvl * 10 if 1 <= raw_lvl <= 10 else min(100, raw_lvl)
+                    if 0 < pct <= 100:
+                        return (resp[7] != 0), pct
+        finally:
+            kernel32.CloseHandle(h)
+    return False, None
+
+
+def query_hid_status(device_path):
+    """Backward-compatible wrapper for Beken Col04 direct query."""
+    col3_path, _ = find_mouse_hid_path("col03")
+    return _query_beken_hid(device_path, col3_path)
+
+
 class Col03BatteryListener:
     """
-    Background listener for Attack Shark Col03 HID input events (0x85 0x60 battery
-    steps 1..10 -> 10%..100%, and 0x85 0x50 charging/cable flag).
+    Optional listener for Attack Shark Col03 HID input events.
     """
 
     def __init__(self, on_update=None):
@@ -394,38 +607,15 @@ class Col03BatteryListener:
             return self.last_step_pct, self.last_charging, self.last_event_time
 
     def _parse_packet(self, raw_bytes):
-        if len(raw_bytes) >= 5 and raw_bytes[0] == 0x03 and raw_bytes[1] == 0x07 and raw_bytes[4] == 0x0C:
-            changed = False
-            with self._lock:
-                self.last_step_pct = min(100, max(0, raw_bytes[2]))
-                if raw_bytes[3] != 0:
-                    self.last_charging = True
-                self.last_event_time = time.time()
-                changed = True
-            if changed and self.on_update:
-                try:
-                    self.on_update()
-                except Exception:
-                    pass
+        ev_charging, pct = _parse_beken_input_packet(raw_bytes)
+        if pct is None:
             return
-
-        # Windows ReadFile on Col03 returns 5 bytes; payload starts at 0x85
-        start = 0 if raw_bytes[0] == 0x85 else (1 if raw_bytes[1] == 0x85 else -1)
-        if start == -1 or len(raw_bytes) < start + 4:
-            return
-        cmd = raw_bytes[start + 1]
-        val = (raw_bytes[start + 3] << 8) | raw_bytes[start + 2]
-        changed = False
         with self._lock:
-            if cmd == 0x60 and 1 <= val <= 10:
-                self.last_step_pct = val * 10
-                self.last_event_time = time.time()
-                changed = True
-            elif cmd == 0x50:
-                self.last_charging = (raw_bytes[start + 2] == 0)
-                self.last_event_time = time.time()
-                changed = True
-        if changed and self.on_update:
+            self.last_step_pct = pct
+            if ev_charging:
+                self.last_charging = True
+            self.last_event_time = time.time()
+        if self.on_update:
             try:
                 self.on_update()
             except Exception:
@@ -438,16 +628,8 @@ class Col03BatteryListener:
                 self._stop_event.wait(2.0)
                 continue
 
-            h = kernel32.CreateFileW(
-                path,
-                GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                None,
-            )
-            if h == -1 or h == 0:
+            h = _open_hid_handle(path, GENERIC_READ, overlapped=True)
+            if not h:
                 self._stop_event.wait(2.0)
                 continue
 
@@ -464,18 +646,17 @@ class Col03BatteryListener:
                     )
                     if not ok:
                         err = kernel32.GetLastError()
-                        if err != 997:  # ERROR_IO_PENDING
+                        if err != 997:
                             break
                         while not self._stop_event.is_set():
                             w = kernel32.WaitForSingleObject(h_event, 500)
-                            if w == 0:  # WAIT_OBJECT_0
+                            if w == 0:
                                 if kernel32.GetOverlappedResult(
                                     h, ctypes.byref(ov), ctypes.byref(read_bytes), False
-                                ):
-                                    if read_bytes.value >= 4:
-                                        self._parse_packet(bytes(buf))
+                                ) and read_bytes.value >= 4:
+                                    self._parse_packet(bytes(buf))
                                 break
-                            elif w != 258:  # not WAIT_TIMEOUT
+                            elif w != 258:
                                 kernel32.CancelIo(h)
                                 break
                         else:
@@ -502,34 +683,54 @@ def get_col03_listener(on_update=None):
 
 def query_mouse_battery(listener=None):
     """
-    Queries mouse connection status, battery percentage, and charging state.
-    Priority:
-      1. Live Col03 0x85 0x60 HID event (exact 10%-step level, no driver needed)
-      2. Attack Shark driver gauge (if driver window is open and visible)
-      3. Direct HID 0x0C raw register fallback (when mouse is awake)
+    Queries mouse connection status, battery percentage, and charging state
+    across supported Attack Shark mouse families.
     """
-    device_path, conn_type = find_mouse_hid_path("col04")
-    if not device_path:
+    devices = find_attack_shark_devices()
+    if not devices:
         return {
             "success": False,
             "connected": False,
-            "model": DEVICE_NAME,
+            "model": DEFAULT_DEVICE_NAME,
             "connection_type": None,
             "percentage": None,
             "charging": False,
             "source": "disconnected",
             "status": "Disconnected",
-            "detail": "Mouse dongle unplugged or mouse is turned off.",
+            "detail": "No Attack Shark mouse/dongle detected.",
         }
 
-    hid_charging, direct_pct = query_hid_status(device_path)
+    primary = devices[0]
+    model_name = primary["model"]
+    conn_type = primary["connection_type"]
+    family = primary["family"]
+
+    hid_charging = False
+    direct_pct = None
+
+    if family == "beken":
+        col4 = next((d["path"] for d in devices if d["family"] == "beken" and "col04" in d["sub_lower"]), None)
+        col3 = next((d["path"] for d in devices if d["family"] == "beken" and "col03" in d["sub_lower"]), None)
+        if col4:
+            hid_charging, direct_pct = _query_beken_hid(col4, col3)
+        elif col3:
+            pkt = _read_single_input_report(col3, report_len=5, timeout_ms=400)
+            if pkt:
+                hid_charging, direct_pct = _parse_beken_input_packet(pkt)
+    elif family == "drivercore":
+        dc_devs = [d for d in devices if d["family"] == "drivercore"]
+        hid_charging, direct_pct = _query_drivercore_hid(dc_devs)
+    elif family == "compx":
+        cx_devs = [d for d in devices if d["family"] == "compx"]
+        hid_charging, direct_pct = _query_compx_hid(cx_devs)
+
     is_charging = (conn_type == "Wired USB") or hid_charging
 
     if direct_pct is not None:
         return {
             "success": True,
             "connected": True,
-            "model": DEVICE_NAME,
+            "model": model_name,
             "connection_type": conn_type,
             "percentage": direct_pct,
             "charging": is_charging,
@@ -547,7 +748,7 @@ def query_mouse_battery(listener=None):
             return {
                 "success": True,
                 "connected": True,
-                "model": DEVICE_NAME,
+                "model": model_name,
                 "connection_type": conn_type,
                 "percentage": step_pct,
                 "charging": is_charging,
@@ -562,7 +763,7 @@ def query_mouse_battery(listener=None):
         return {
             "success": True,
             "connected": True,
-            "model": DEVICE_NAME,
+            "model": model_name,
             "connection_type": conn_type,
             "percentage": pct,
             "charging": is_charging,
@@ -574,13 +775,13 @@ def query_mouse_battery(listener=None):
     return {
         "success": True,
         "connected": True,
-        "model": DEVICE_NAME,
+        "model": model_name,
         "connection_type": conn_type,
         "percentage": None,
         "charging": is_charging,
         "source": "waiting_for_event",
         "status": "Charging" if is_charging else "Connected",
-        "detail": "Waiting for battery event — or open Attack Shark Driver to sync now.",
+        "detail": "Connected — wake mouse or open Attack Shark Driver to sync.",
     }
 
 

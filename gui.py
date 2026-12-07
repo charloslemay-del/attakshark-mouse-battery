@@ -123,13 +123,14 @@ class MouseBatteryApp(tk.Tk):
         )
         self.mini_btn.pack(side=tk.RIGHT)
 
-        tk.Label(
+        self.model_label = tk.Label(
             self.top_frame,
-            text="X11SE Wireless Mouse",
+            text="Universal Wireless Mouse",
             font=("Segoe UI", 15, "bold"),
             fg="#FFFFFF",
             bg="#14181d",
-        ).pack(anchor="w")
+        )
+        self.model_label.pack(anchor="w")
 
         # --- Main Card ---
         self.card = tk.Frame(
@@ -426,6 +427,15 @@ class MouseBatteryApp(tk.Tk):
         self.meta_label.config(text=f"Last updated: {now_str}")
 
         self.driver_btn.pack_forget()
+
+        model = info.get("model") or "Attack Shark Mouse"
+        if model == "Attack Shark Mouse":
+            subtitle = "Universal Wireless Mouse"
+        elif model.lower().startswith("attack shark "):
+            subtitle = model[13:]
+        else:
+            subtitle = model
+        self.model_label.config(text=subtitle)
 
         if not info["connected"]:
             self.status_badge.config(text="DISCONNECTED", fg="#FF5252", bg="#3B1C1C")

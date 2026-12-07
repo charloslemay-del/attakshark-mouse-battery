@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Attack Shark X11SE Battery Checker
+Universal Attack Shark Mouse Battery Checker
 Command Line and Graphical Interface.
 """
 
@@ -18,7 +18,7 @@ def print_cli(json_mode=False):
         return
 
     print("=" * 48)
-    print("   ATTACK SHARK X11SE BATTERY STATUS")
+    print("   ATTACK SHARK MOUSE BATTERY STATUS")
     print("=" * 48)
 
     if not info["connected"]:
@@ -48,7 +48,7 @@ def print_cli(json_mode=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Attack Shark X11SE Mouse Battery Monitor")
+    parser = argparse.ArgumentParser(description="Universal Attack Shark Mouse Battery Monitor")
     parser.add_argument("-c", "--cli", action="store_true", help="Print battery status to terminal and exit")
     parser.add_argument("-j", "--json", action="store_true", help="Output battery data in JSON format")
 
