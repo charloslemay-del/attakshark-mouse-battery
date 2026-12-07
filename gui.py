@@ -1,5 +1,6 @@
 """
 Modern Dashboard GUI for Universal Attack Shark Mouse Battery Monitor.
+Supports both Light and Dark dashboard themes with persistent preference.
 """
 
 import ctypes
@@ -16,23 +17,56 @@ from battery_reader import (
     query_mouse_battery,
 )
 
-# Light SaaS Dashboard Palette
-BG_APP = "#F1F5F9"
-BG_CARD = "#FFFFFF"
-BG_CARD_ALT = "#F8FAFC"
-BORDER_CARD = "#E2E8F0"
-BORDER_SUBTLE = "#CBD5E1"
-TEXT_PRIMARY = "#0F172A"
-TEXT_SECONDARY = "#475569"
-TEXT_MUTED = "#94A3B8"
-ACCENT_ORANGE = "#FF6B2B"
-ACCENT_ORANGE_HOVER = "#EA580C"
-ACCENT_BLUE = "#2563EB"
-COLOR_GREEN = "#10B981"
-COLOR_AMBER = "#F59E0B"
-COLOR_RED = "#EF4444"
-COLOR_CYAN = "#0EA5E9"
-TRACK_RING = "#E2E8F0"
+THEMES = {
+    "light": {
+        "dark_titlebar": False,
+        "bg_app": "#F1F5F9",
+        "bg_card": "#FFFFFF",
+        "bg_card_alt": "#F8FAFC",
+        "border_card": "#E2E8F0",
+        "border_subtle": "#CBD5E1",
+        "btn_hover": "#E2E8F0",
+        "text_primary": "#0F172A",
+        "text_secondary": "#475569",
+        "text_muted": "#94A3B8",
+        "accent_orange": "#FF6B2B",
+        "accent_orange_hover": "#EA580C",
+        "accent_blue": "#2563EB",
+        "color_green": "#10B981",
+        "color_amber": "#F59E0B",
+        "color_red": "#EF4444",
+        "color_cyan": "#0EA5E9",
+        "track_ring": "#E2E8F0",
+        "badge_disc": ("#FEF2F2", "#DC2626", "#EF4444"),
+        "badge_chg": ("#F0F9FF", "#0284C7", "#0EA5E9"),
+        "badge_wait": ("#FFFBEB", "#D97706", "#F59E0B"),
+        "badge_ok": ("#ECFDF5", "#059669", "#10B981"),
+    },
+    "dark": {
+        "dark_titlebar": True,
+        "bg_app": "#0B0F17",
+        "bg_card": "#131A26",
+        "bg_card_alt": "#1A2232",
+        "border_card": "#1F2937",
+        "border_subtle": "#2B3544",
+        "btn_hover": "#263145",
+        "text_primary": "#F8FAFC",
+        "text_secondary": "#94A3B8",
+        "text_muted": "#64748B",
+        "accent_orange": "#F97316",
+        "accent_orange_hover": "#FB923C",
+        "accent_blue": "#3B82F6",
+        "color_green": "#10B981",
+        "color_amber": "#F59E0B",
+        "color_red": "#EF4444",
+        "color_cyan": "#06B6D4",
+        "track_ring": "#1E293B",
+        "badge_disc": ("#2A1519", "#EF4444", "#EF4444"),
+        "badge_chg": ("#0F2933", "#06B6D4", "#06B6D4"),
+        "badge_wait": ("#292211", "#F59E0B", "#F59E0B"),
+        "badge_ok": ("#0F2922", "#10B981", "#10B981"),
+    },
+}
 
 
 def _enable_dpi_awareness():
@@ -47,7 +81,6 @@ def _apply_titlebar_theme(window, dark=False):
         window.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
         val = ctypes.c_int(1 if dark else 0)
-        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         ctypes.windll.dwmapi.DwmSetWindowAttribute(
             hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)
         )
@@ -84,12 +117,12 @@ class RoundedButton(tk.Canvas):
         width=92,
         height=34,
         radius=10,
-        bg=BG_CARD_ALT,
-        hover_bg="#263145",
-        fg=TEXT_PRIMARY,
-        border=BORDER_SUBTLE,
+        bg="#FFFFFF",
+        hover_bg="#E2E8F0",
+        fg="#0F172A",
+        border="#CBD5E1",
         font=("Segoe UI", 9, "bold"),
-        parent_bg=BG_APP,
+        parent_bg="#F1F5F9",
     ):
         super().__init__(
             parent,
@@ -120,7 +153,7 @@ class RoundedButton(tk.Canvas):
     def _redraw(self):
         self.delete("all")
         fill = self._hover_bg if (self._hovered and not self._disabled) else self._bg
-        fg = TEXT_MUTED if self._disabled else self._fg
+        fg = "#94A3B8" if self._disabled else self._fg
         _draw_rounded_rect(
             self,
             1,
@@ -140,7 +173,9 @@ class RoundedButton(tk.Canvas):
             font=self._font,
         )
 
-    def config_button(self, text=None, bg=None, hover_bg=None, fg=None, border=None, disabled=None):
+    def config_button(
+        self, text=None, bg=None, hover_bg=None, fg=None, border=None, parent_bg=None, disabled=None
+    ):
         if text is not None:
             self._text = text
         if bg is not None:
@@ -151,6 +186,8 @@ class RoundedButton(tk.Canvas):
             self._fg = fg
         if border is not None:
             self._border = border
+        if parent_bg is not None:
+            self.configure(bg=parent_bg)
         if disabled is not None:
             self._disabled = disabled
             self.config(cursor="" if disabled else "hand2")
@@ -180,19 +217,7 @@ class MouseBatteryApp(tk.Tk):
         _enable_dpi_awareness()
         super().__init__()
 
-        self.title("Attack Shark Battery Monitor")
-        self.geometry("404x540")
-        self.resizable(False, False)
-        self.configure(bg=BG_APP)
-        _apply_titlebar_theme(self, dark=False)
-
-        icon_path = r"C:\Program Files (x86)\Attack Shark Software\Icon.ico"
-        if os.path.isfile(icon_path):
-            try:
-                self.iconbitmap(icon_path)
-            except Exception:
-                pass
-
+        self.theme_name = "light"
         self.always_on_top = False
         self.mini_mode = False
         self.low_alert_enabled = True
@@ -209,7 +234,21 @@ class MouseBatteryApp(tk.Tk):
             "MouseBatteryMonitor",
             "last_state.json",
         )
-        self._load_cached_reading()
+        self._load_cached_state()
+
+        t = self.theme
+        self.title("Attack Shark Battery Monitor")
+        self.geometry("404x540")
+        self.resizable(False, False)
+        self.configure(bg=t["bg_app"])
+        _apply_titlebar_theme(self, dark=t["dark_titlebar"])
+
+        icon_path = r"C:\Program Files (x86)\Attack Shark Software\Icon.ico"
+        if os.path.isfile(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -217,11 +256,17 @@ class MouseBatteryApp(tk.Tk):
         self._bind_shortcuts()
         self.refresh_battery()
 
-    def _load_cached_reading(self):
+    @property
+    def theme(self):
+        return THEMES[self.theme_name]
+
+    def _load_cached_state(self):
         try:
             if os.path.isfile(self._cache_path):
                 with open(self._cache_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                if data.get("theme") in THEMES:
+                    self.theme_name = data["theme"]
                 pct = data.get("percentage")
                 ts = data.get("timestamp")
                 if isinstance(pct, int) and 0 <= pct <= 100 and ts:
@@ -229,11 +274,19 @@ class MouseBatteryApp(tk.Tk):
         except Exception:
             pass
 
-    def _save_cached_reading(self, ts, pct):
+    def _save_cached_state(self, ts=None, pct=None):
         try:
+            data = {}
+            if os.path.isfile(self._cache_path):
+                with open(self._cache_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            data["theme"] = self.theme_name
+            if ts is not None and pct is not None:
+                data["timestamp"] = ts
+                data["percentage"] = pct
             os.makedirs(os.path.dirname(self._cache_path), exist_ok=True)
             with open(self._cache_path, "w", encoding="utf-8") as f:
-                json.dump({"timestamp": ts, "percentage": pct}, f)
+                json.dump(data, f)
         except Exception:
             pass
 
@@ -247,43 +300,65 @@ class MouseBatteryApp(tk.Tk):
         self.bind("<r>", lambda e: self.refresh_battery())
         self.bind("<p>", lambda e: self.toggle_pin())
         self.bind("<m>", lambda e: self.toggle_mini_mode())
+        self.bind("<t>", lambda e: self.toggle_theme())
 
     def _build_ui(self):
+        t = self.theme
+
         # --- Header ---
-        self.top_frame = tk.Frame(self, bg=BG_APP, padx=20, pady=16)
+        self.top_frame = tk.Frame(self, bg=t["bg_app"], padx=20, pady=16)
         self.top_frame.pack(fill=tk.X)
 
-        header_row = tk.Frame(self.top_frame, bg=BG_APP)
-        header_row.pack(fill=tk.X)
+        self.header_row = tk.Frame(self.top_frame, bg=t["bg_app"])
+        self.header_row.pack(fill=tk.X)
 
-        tk.Label(
-            header_row,
+        self.brand_label = tk.Label(
+            self.header_row,
             text="ATTACK SHARK",
             font=("Segoe UI", 9, "bold"),
-            fg=ACCENT_ORANGE,
-            bg=BG_APP,
-        ).pack(side=tk.LEFT)
+            fg=t["accent_orange"],
+            bg=t["bg_app"],
+        )
+        self.brand_label.pack(side=tk.LEFT)
 
         self.mini_btn = RoundedButton(
-            header_row,
+            self.header_row,
             text="Mini",
-            width=58,
+            width=54,
             height=26,
             radius=8,
-            bg=BG_CARD,
-            hover_bg="#E2E8F0",
-            fg=TEXT_SECONDARY,
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
             font=("Segoe UI", 8, "bold"),
             command=self.toggle_mini_mode,
         )
         self.mini_btn.pack(side=tk.RIGHT)
 
+        self.theme_btn = RoundedButton(
+            self.header_row,
+            text="Dark" if self.theme_name == "light" else "Light",
+            width=60,
+            height=26,
+            radius=8,
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
+            font=("Segoe UI", 8, "bold"),
+            command=self.toggle_theme,
+        )
+        self.theme_btn.pack(side=tk.RIGHT, padx=(0, 6))
+
         self.model_label = tk.Label(
             self.top_frame,
             text="Universal Wireless Mouse",
             font=("Segoe UI", 16, "bold"),
-            fg=TEXT_PRIMARY,
-            bg=BG_APP,
+            fg=t["text_primary"],
+            bg=t["bg_app"],
         )
         self.model_label.pack(anchor="w", pady=(2, 0))
 
@@ -292,36 +367,39 @@ class MouseBatteryApp(tk.Tk):
             self,
             width=364,
             height=268,
-            bg=BG_APP,
+            bg=t["bg_app"],
             highlightthickness=0,
         )
         self.hero_canvas.pack(padx=20, pady=(0, 12))
 
         self._draw_hero_gauge(None, False, "CHECKING", "Reading device...", "waiting")
 
-        # Driver Action Button (shown only when driver needs to be opened/restored)
+        # Driver Action Button
         self.driver_btn = RoundedButton(
             self,
             text="Open Attack Shark Driver",
             width=210,
             height=32,
             radius=10,
-            bg=BG_CARD_ALT,
-            fg=TEXT_PRIMARY,
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_primary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
             command=self._on_open_driver,
         )
 
         # --- Two-Column Metric Cards ---
-        self.metrics_frame = tk.Frame(self, bg=BG_APP, padx=20)
+        self.metrics_frame = tk.Frame(self, bg=t["bg_app"], padx=20)
         self.metrics_frame.pack(fill=tk.X, pady=(0, 12))
 
         self.conn_card = tk.Canvas(
-            self.metrics_frame, width=176, height=84, bg=BG_APP, highlightthickness=0
+            self.metrics_frame, width=176, height=84, bg=t["bg_app"], highlightthickness=0
         )
         self.conn_card.pack(side=tk.LEFT)
 
         self.session_card = tk.Canvas(
-            self.metrics_frame, width=176, height=84, bg=BG_APP, highlightthickness=0
+            self.metrics_frame, width=176, height=84, bg=t["bg_app"], highlightthickness=0
         )
         self.session_card.pack(side=tk.RIGHT)
 
@@ -329,7 +407,7 @@ class MouseBatteryApp(tk.Tk):
         self._draw_metric_card(self.session_card, "SESSION", "--", "Updated --:--:--")
 
         # --- Bottom Rounded Action Bar ---
-        self.bottom_frame = tk.Frame(self, bg=BG_APP, padx=20, pady=12)
+        self.bottom_frame = tk.Frame(self, bg=t["bg_app"], padx=20, pady=12)
         self.bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
 
         self.refresh_btn = RoundedButton(
@@ -338,10 +416,11 @@ class MouseBatteryApp(tk.Tk):
             width=102,
             height=36,
             radius=10,
-            bg=ACCENT_ORANGE,
-            hover_bg=ACCENT_ORANGE_HOVER,
+            bg=t["accent_orange"],
+            hover_bg=t["accent_orange_hover"],
             fg="#FFFFFF",
-            border=ACCENT_ORANGE,
+            border=t["accent_orange"],
+            parent_bg=t["bg_app"],
             font=("Segoe UI", 9, "bold"),
             command=self.refresh_battery,
         )
@@ -353,9 +432,11 @@ class MouseBatteryApp(tk.Tk):
             width=82,
             height=36,
             radius=10,
-            bg=BG_CARD,
-            hover_bg="#E2E8F0",
-            fg=TEXT_SECONDARY,
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
             command=self.cycle_interval,
         )
         self.interval_btn.pack(side=tk.LEFT, padx=(8, 0))
@@ -366,9 +447,11 @@ class MouseBatteryApp(tk.Tk):
             width=82,
             height=36,
             radius=10,
-            bg=BG_CARD,
-            hover_bg="#E2E8F0",
-            fg=TEXT_PRIMARY,
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_primary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
             command=self.toggle_alert,
         )
         self.alert_btn.pack(side=tk.LEFT, padx=(8, 0))
@@ -379,36 +462,127 @@ class MouseBatteryApp(tk.Tk):
             width=74,
             height=36,
             radius=10,
-            bg=BG_CARD,
-            hover_bg="#E2E8F0",
-            fg=TEXT_SECONDARY,
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
             command=self.toggle_pin,
         )
         self.pin_btn.pack(side=tk.RIGHT)
 
-        # --- Mini Mode Frame (hidden by default) ---
+        # --- Mini Mode Frame ---
         self.mini_frame = tk.Canvas(
-            self, width=248, height=82, bg=BG_APP, highlightthickness=0
+            self, width=248, height=82, bg=t["bg_app"], highlightthickness=0
         )
         self.mini_frame.bind("<Button-1>", self._on_mini_click)
         self._draw_mini_card(None, False, "Checking...")
 
+    def toggle_theme(self):
+        self.theme_name = "dark" if self.theme_name == "light" else "light"
+        self._save_cached_state()
+        self._apply_theme()
+
+    def _apply_theme(self):
+        t = self.theme
+        self.configure(bg=t["bg_app"])
+        _apply_titlebar_theme(self, dark=t["dark_titlebar"])
+
+        self.top_frame.configure(bg=t["bg_app"])
+        self.header_row.configure(bg=t["bg_app"])
+        self.brand_label.configure(bg=t["bg_app"], fg=t["accent_orange"])
+        self.model_label.configure(bg=t["bg_app"], fg=t["text_primary"])
+        self.metrics_frame.configure(bg=t["bg_app"])
+        self.bottom_frame.configure(bg=t["bg_app"])
+
+        self.hero_canvas.configure(bg=t["bg_app"])
+        self.conn_card.configure(bg=t["bg_app"])
+        self.session_card.configure(bg=t["bg_app"])
+        self.mini_frame.configure(bg=t["bg_app"])
+
+        self.theme_btn.config_button(
+            text="Dark" if self.theme_name == "light" else "Light",
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
+        )
+        self.mini_btn.config_button(
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
+        )
+        self.driver_btn.config_button(
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_primary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
+        )
+        self.refresh_btn.config_button(
+            bg=t["accent_orange"],
+            hover_bg=t["accent_orange_hover"],
+            border=t["accent_orange"],
+            parent_bg=t["bg_app"],
+        )
+        self.interval_btn.config_button(
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_secondary"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
+        )
+        self.alert_btn.config_button(
+            bg=t["bg_card"],
+            hover_bg=t["btn_hover"],
+            fg=t["text_primary"] if self.low_alert_enabled else t["text_muted"],
+            border=t["border_subtle"],
+            parent_bg=t["bg_app"],
+        )
+        if self.always_on_top:
+            self.pin_btn.config_button(
+                bg=t["accent_blue"],
+                hover_bg="#60A5FA",
+                fg="#FFFFFF",
+                border=t["accent_blue"],
+                parent_bg=t["bg_app"],
+            )
+        else:
+            self.pin_btn.config_button(
+                bg=t["bg_card"],
+                hover_bg=t["btn_hover"],
+                fg=t["text_secondary"],
+                border=t["border_subtle"],
+                parent_bg=t["bg_app"],
+            )
+
+        if self.last_info:
+            self._update_ui_with_info(self.last_info)
+        else:
+            self._draw_hero_gauge(None, False, "CHECKING", "Reading device...", "waiting")
+            self._draw_metric_card(self.conn_card, "CONNECTION", "--", "Scanning HID...")
+            self._draw_metric_card(self.session_card, "SESSION", "--", "Updated --:--:--")
+            self._draw_mini_card(None, False, "Checking...")
+
     def _draw_hero_gauge(self, pct, is_charging, badge_text, subtext, state="ok"):
+        t = self.theme
         c = self.hero_canvas
         c.delete("all")
         _draw_rounded_rect(
-            c, 1, 1, 363, 267, 16, fill=BG_CARD, outline=BORDER_CARD, width=1
+            c, 1, 1, 363, 267, 16, fill=t["bg_card"], outline=t["border_card"], width=1
         )
 
-        # Status Pill Badge
         if state == "disconnected":
-            b_bg, b_fg, dot = "#FEF2F2", "#DC2626", COLOR_RED
+            b_bg, b_fg, dot = t["badge_disc"]
         elif is_charging:
-            b_bg, b_fg, dot = "#F0F9FF", "#0284C7", COLOR_CYAN
+            b_bg, b_fg, dot = t["badge_chg"]
         elif pct is None:
-            b_bg, b_fg, dot = "#FFFBEB", "#D97706", COLOR_AMBER
+            b_bg, b_fg, dot = t["badge_wait"]
         else:
-            b_bg, b_fg, dot = "#ECFDF5", "#059669", COLOR_GREEN
+            b_bg, b_fg, dot = t["badge_ok"]
 
         pill_w = max(124, len(badge_text) * 8 + 34)
         px1 = 182 - pill_w // 2
@@ -419,11 +593,10 @@ class MouseBatteryApp(tk.Tk):
             182 + 5, 29, text=badge_text, fill=b_fg, font=("Segoe UI", 8, "bold")
         )
 
-        # Circular 270-degree Gauge Ring
         cx, cy, r = 182, 136, 72
         x1, y1, x2, y2 = cx - r, cy - r, cx + r, cy + r
         c.create_arc(
-            x1, y1, x2, y2, start=225, extent=-270, style=tk.ARC, outline=TRACK_RING, width=13
+            x1, y1, x2, y2, start=225, extent=-270, style=tk.ARC, outline=t["track_ring"], width=13
         )
 
         color = self._color_for_pct(pct, is_charging)
@@ -435,60 +608,60 @@ class MouseBatteryApp(tk.Tk):
 
         pct_str = "--%" if pct is None else f"{pct}%"
         c.create_text(
-            cx, cy - 6, text=pct_str, fill=color if pct is not None else TEXT_MUTED,
+            cx, cy - 6, text=pct_str,
+            fill=color if pct is not None else t["text_muted"],
             font=("Segoe UI", 32, "bold"),
         )
         c.create_text(
             cx, cy + 28,
             text="Charging" if is_charging else ("On Battery" if pct is not None else ""),
-            fill=TEXT_SECONDARY,
+            fill=t["text_secondary"],
             font=("Segoe UI", 9),
         )
 
-        # Bottom substatus inside hero card
         c.create_text(
-            182, 240, text=subtext, fill=TEXT_SECONDARY, font=("Segoe UI", 9), width=324
+            182, 240, text=subtext, fill=t["text_secondary"], font=("Segoe UI", 9), width=324
         )
 
     def _draw_metric_card(self, canvas, title, value, sub):
+        t = self.theme
         canvas.delete("all")
         _draw_rounded_rect(
-            canvas, 1, 1, 175, 83, 14, fill=BG_CARD, outline=BORDER_CARD, width=1
+            canvas, 1, 1, 175, 83, 14, fill=t["bg_card"], outline=t["border_card"], width=1
         )
         canvas.create_text(
-            16, 20, text=title, anchor="w", fill=TEXT_MUTED, font=("Segoe UI", 8, "bold")
+            16, 20, text=title, anchor="w", fill=t["text_muted"], font=("Segoe UI", 8, "bold")
         )
         canvas.create_text(
-            16, 44, text=value, anchor="w", fill=TEXT_PRIMARY, font=("Segoe UI", 11, "bold")
+            16, 44, text=value, anchor="w", fill=t["text_primary"], font=("Segoe UI", 11, "bold")
         )
         canvas.create_text(
-            16, 65, text=sub, anchor="w", fill=TEXT_SECONDARY, font=("Segoe UI", 8)
+            16, 65, text=sub, anchor="w", fill=t["text_secondary"], font=("Segoe UI", 8)
         )
 
     def _draw_mini_card(self, pct, is_charging, status_text):
+        t = self.theme
         c = self.mini_frame
         c.delete("all")
         _draw_rounded_rect(
-            c, 1, 1, 247, 81, 14, fill=BG_CARD, outline=BORDER_CARD, width=1
+            c, 1, 1, 247, 81, 14, fill=t["bg_card"], outline=t["border_card"], width=1
         )
         color = self._color_for_pct(pct, is_charging)
         pct_str = "--%" if pct is None else f"{pct}%"
         c.create_text(
             16, 28, text=pct_str, anchor="w",
-            fill=color if pct is not None else TEXT_MUTED,
+            fill=color if pct is not None else t["text_muted"],
             font=("Segoe UI", 20, "bold"),
         )
         c.create_text(
-            88, 28, text=status_text, anchor="w", fill=TEXT_SECONDARY, font=("Segoe UI", 9)
+            88, 28, text=status_text, anchor="w", fill=t["text_secondary"], font=("Segoe UI", 9)
         )
-        # Expand pill in top-right of mini card
         _draw_rounded_rect(
-            c, 182, 14, 234, 38, 8, fill=BG_CARD_ALT, outline=BORDER_SUBTLE, width=1
+            c, 182, 14, 234, 38, 8, fill=t["bg_card_alt"], outline=t["border_subtle"], width=1
         )
-        c.create_text(208, 26, text="Expand", fill=TEXT_PRIMARY, font=("Segoe UI", 8, "bold"))
+        c.create_text(208, 26, text="Expand", fill=t["text_primary"], font=("Segoe UI", 8, "bold"))
 
-        # Smooth rounded progress bar
-        _draw_rounded_rect(c, 16, 56, 232, 65, 4, fill=TRACK_RING, outline="")
+        _draw_rounded_rect(c, 16, 56, 232, 65, 4, fill=t["track_ring"], outline="")
         if pct is not None and pct > 0:
             fw = max(10, int(216 * (pct / 100.0)))
             _draw_rounded_rect(c, 16, 56, 16 + fw, 65, 4, fill=color, outline="")
@@ -502,34 +675,37 @@ class MouseBatteryApp(tk.Tk):
             self.after(1500, self.refresh_battery)
 
     def _color_for_pct(self, pct, is_charging):
+        t = self.theme
         if is_charging:
-            return COLOR_CYAN
+            return t["color_cyan"]
         if pct is None:
-            return TEXT_MUTED
+            return t["text_muted"]
         if pct > 45:
-            return COLOR_GREEN
+            return t["color_green"]
         if pct > 20:
-            return COLOR_AMBER
-        return COLOR_RED
+            return t["color_amber"]
+        return t["color_red"]
 
     def toggle_pin(self):
+        t = self.theme
         self.always_on_top = not self.always_on_top
         self.wm_attributes("-topmost", self.always_on_top)
         if self.always_on_top:
             self.pin_btn.config_button(
-                text="Pinned", bg=ACCENT_BLUE, hover_bg="#60A5FA", fg="#FFFFFF", border=ACCENT_BLUE
+                text="Pinned", bg=t["accent_blue"], hover_bg="#60A5FA", fg="#FFFFFF", border=t["accent_blue"]
             )
         else:
             self.pin_btn.config_button(
-                text="Pin", bg=BG_CARD, hover_bg=BG_CARD_ALT, fg=TEXT_SECONDARY, border=BORDER_SUBTLE
+                text="Pin", bg=t["bg_card"], hover_bg=t["btn_hover"], fg=t["text_secondary"], border=t["border_subtle"]
             )
 
     def toggle_alert(self):
+        t = self.theme
         self.low_alert_enabled = not self.low_alert_enabled
         if self.low_alert_enabled:
-            self.alert_btn.config_button(text="Alert: On", fg=TEXT_PRIMARY)
+            self.alert_btn.config_button(text="Alert: On", fg=t["text_primary"])
         else:
-            self.alert_btn.config_button(text="Alert: Off", fg=TEXT_MUTED)
+            self.alert_btn.config_button(text="Alert: Off", fg=t["text_muted"])
 
     def cycle_interval(self):
         self.interval_idx = (self.interval_idx + 1) % len(self.INTERVAL_OPTIONS)
@@ -668,7 +844,7 @@ class MouseBatteryApp(tk.Tk):
             self.history.append((now_str, pct))
             if len(self.history) > 20:
                 self.history.pop(0)
-            self._save_cached_reading(now_str, pct)
+            self._save_cached_state(now_str, pct)
 
         if len(self.history) >= 2:
             first_t, first_p = self.history[0]
