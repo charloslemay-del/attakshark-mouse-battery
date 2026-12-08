@@ -858,10 +858,10 @@ unsafe fn paint_window(state: &mut AppState) {
         draw_text(
             g,
             family,
-            "ATTACK SHARK",
+            "ATTACK SHARK  •  good boy",
             20.0 * s,
             16.0 * s,
-            160.0 * s,
+            230.0 * s,
             20.0 * s,
             11.5 * s,
             true,
