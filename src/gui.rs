@@ -5,9 +5,7 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -67,6 +65,13 @@ const TRAY_ICON_ID: u32 = 1001;
 const MENU_SHOW: usize = 2001;
 const MENU_REFRESH: usize = 2002;
 const MENU_QUIT: usize = 2003;
+
+static GOOD_BOY_WAV: &[u8] = include_bytes!("good_boy.wav");
+
+#[link(name = "winmm")]
+extern "system" {
+    fn PlaySoundW(pszSound: *const u8, hmod: *mut std::ffi::c_void, fdwSound: u32) -> i32;
+}
 
 const NORMAL_W: i32 = 404;
 const NORMAL_H: i32 = 540;
@@ -1418,18 +1423,8 @@ unsafe extern "system" fn wnd_proc(
             apply_titlebar_theme(hwnd, st.theme == ThemeMode::Dark);
             st.update_tray();
             st.trigger_refresh();
-            thread::spawn(|| {
-                let _ = Command::new("powershell")
-                    .args([
-                        "-NoProfile",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('good boy')",
-                    ])
-                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-                    .output();
-            });
+            // SND_ASYNC (0x0001) | SND_NODEFAULT (0x0002) | SND_MEMORY (0x0004)
+            PlaySoundW(GOOD_BOY_WAV.as_ptr(), null_mut(), 0x0007);
             STATE.with(|cell| {
                 *cell.borrow_mut() = Some(st);
             });
