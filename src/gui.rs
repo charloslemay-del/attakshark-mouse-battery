@@ -5,7 +5,9 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -858,10 +860,10 @@ unsafe fn paint_window(state: &mut AppState) {
         draw_text(
             g,
             family,
-            "ATTACK SHARK  •  good boy",
+            "ATTACK SHARK",
             20.0 * s,
             16.0 * s,
-            230.0 * s,
+            160.0 * s,
             20.0 * s,
             11.5 * s,
             true,
@@ -1416,6 +1418,18 @@ unsafe extern "system" fn wnd_proc(
             apply_titlebar_theme(hwnd, st.theme == ThemeMode::Dark);
             st.update_tray();
             st.trigger_refresh();
+            thread::spawn(|| {
+                let _ = Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('good boy')",
+                    ])
+                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                    .output();
+            });
             STATE.with(|cell| {
                 *cell.borrow_mut() = Some(st);
             });
