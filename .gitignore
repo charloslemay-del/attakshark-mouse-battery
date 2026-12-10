@@ -1,18 +1,15 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-
 # Rust
 target/
 
-# PyInstaller / Build artifacts
+# Legacy Python / PyInstaller artifacts
+__pycache__/
+*.py[cod]
 build/
-dist/
-dist_new/
+dist*/
 *.spec
-*.exe
+
+# Built executables copied to the repo root (target/ is ignored above)
+/*.exe
 
 # Local cache / OS
 .DS_Store

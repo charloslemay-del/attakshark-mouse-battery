@@ -350,17 +350,6 @@ fn query_beken_hid(col4_path: &str, col3_path: Option<&str>) -> (bool, Option<u8
                     CancelIo(handle3);
                 }
             }
-
-            if pct.is_none() {
-                thread::sleep(Duration::from_millis(30));
-                let mut recv_buf = [0u8; 64];
-                recv_buf[0] = 0x0C;
-                if HidD_GetFeature(h4, recv_buf.as_mut_ptr() as *mut _, 64) != 0
-                    && recv_buf[49] == 0x02
-                {
-                    is_charging = true;
-                }
-            }
         }
 
         CloseHandle(h4);

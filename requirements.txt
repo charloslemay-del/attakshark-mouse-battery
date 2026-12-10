@@ -1,5 +1,0 @@
-# Optional: only required if using the Attack Shark driver window fallback
-pillow>=10.0.0
-
-# Optional: only required to build a standalone .exe
-# pyinstaller>=6.0.0
