@@ -3,7 +3,8 @@
 mod battery;
 mod gui;
 
-use battery::query_mouse_battery;
+use battery::{query_mouse_battery, wait_for_battery_event};
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 fn attach_parent_console() {
@@ -17,7 +18,8 @@ fn attach_parent_console() {
 }
 
 fn print_cli(json_mode: bool) {
-    let info = query_mouse_battery();
+    // Prefer the mouse's own battery report; fall back to the (10%-step) query.
+    let info = wait_for_battery_event(Duration::from_secs(3)).unwrap_or_else(query_mouse_battery);
     if json_mode {
         println!(
             "{}",
@@ -59,6 +61,12 @@ fn print_cli(json_mode: bool) {
             let filled = ((pct as f32 / 100.0) * 20.0).round() as usize;
             let bar = format!("[{}{}]", "#".repeat(filled), "-".repeat(20 - filled));
             println!("Battery:      {}% {}", pct, bar);
+            let src = if info.source == "event" {
+                "Mouse battery report"
+            } else {
+                "Query (estimate, 10% steps)"
+            };
+            println!("Source:       {}", src);
             println!("Power State:  {}", power);
         }
     }

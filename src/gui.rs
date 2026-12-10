@@ -1,4 +1,6 @@
-use crate::battery::{query_mouse_battery, BatteryInfo};
+use crate::battery::{
+    event_to_info, find_event_device, listen_battery_events, query_mouse_battery, BatteryInfo,
+};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -7,8 +9,9 @@ use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -59,6 +62,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const WM_BATTERY_RESULT: u32 = WM_APP + 1;
 const WM_TRAYICON: u32 = WM_APP + 2;
+const WM_BATTERY_EVENT: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_AUTO_ID: usize = 1;
 const TRAY_ICON_ID: u32 = 1001;
@@ -244,6 +248,11 @@ struct AppState {
     is_fetching: bool,
     last_updated_str: String,
     rx: Option<Receiver<BatteryInfo>>,
+    /// Battery reports the mouse sends on its own (background listener).
+    ev_rx: Option<Receiver<BatteryInfo>>,
+    /// Latest mouse-sent reading this session; overrides the query estimate.
+    event_info: Option<BatteryInfo>,
+    event_time: Option<String>,
     last_info: Option<BatteryInfo>,
     history: Vec<(String, u8)>,
     cache_path: PathBuf,
@@ -294,6 +303,9 @@ impl AppState {
             is_fetching: false,
             last_updated_str: "--:--:--".to_string(),
             rx: None,
+            ev_rx: None,
+            event_info: None,
+            event_time: None,
             last_info: None,
             history,
             cache_path,
@@ -350,33 +362,87 @@ impl AppState {
             let now = Local::now().format("%H:%M:%S").to_string();
             self.last_updated_str = now.clone();
 
-            if info.connected {
-                if let Some(pct) = info.percentage {
-                    if info.charging {
-                        self.low_alert_triggered = false;
-                    } else if pct <= 20 {
-                        if self.low_alert_enabled && !self.low_alert_triggered {
-                            self.low_alert_triggered = true;
-                            unsafe {
-                                MessageBeep(MB_ICONEXCLAMATION);
-                            }
-                        }
-                    } else {
-                        self.low_alert_triggered = false;
-                    }
-
-                    if self.history.last().map(|(_, p)| *p) != Some(pct) {
-                        self.history.push((now.clone(), pct));
-                        if self.history.len() > 20 {
-                            self.history.remove(0);
-                        }
-                        self.save_state(Some(&now), Some(pct));
-                    }
+            match &self.event_info {
+                // The mouse already reported its battery this session: the query's
+                // 10%-step value is stale, so only use it to notice a disconnect.
+                Some(ev) if info.connected => self.last_info = Some(ev.clone()),
+                _ => {
+                    self.apply_reading(&info, &now, false);
+                    self.last_info = Some(info);
                 }
             }
-            self.last_info = Some(info);
             self.update_tray();
             self.invalidate();
+        }
+    }
+
+    /// Low-battery alert + history for a reading. Only mouse-sent events are saved
+    /// to last_state.json; query results are estimates.
+    fn apply_reading(&mut self, info: &BatteryInfo, now: &str, save: bool) {
+        if !info.connected {
+            return;
+        }
+        let Some(pct) = info.percentage else {
+            return;
+        };
+        if info.charging {
+            self.low_alert_triggered = false;
+        } else if pct <= 20 {
+            if self.low_alert_enabled && !self.low_alert_triggered {
+                self.low_alert_triggered = true;
+                unsafe {
+                    MessageBeep(MB_ICONEXCLAMATION);
+                }
+            }
+        } else {
+            self.low_alert_triggered = false;
+        }
+
+        if self.history.last().map(|(_, p)| *p) != Some(pct) {
+            self.history.push((now.to_string(), pct));
+            if self.history.len() > 20 {
+                self.history.remove(0);
+            }
+        }
+        if save {
+            let stamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            self.save_state(Some(&stamp), Some(pct));
+        }
+    }
+
+    fn start_event_listener(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.ev_rx = Some(rx);
+        let hwnd_val = self.hwnd as usize;
+        thread::spawn(move || event_listener_loop(tx, hwnd_val));
+    }
+
+    fn handle_event(&mut self) {
+        let Some(rx) = &self.ev_rx else {
+            return;
+        };
+        let Some(info) = rx.try_iter().last() else {
+            return;
+        };
+        let now = Local::now().format("%H:%M:%S").to_string();
+        self.last_updated_str = now.clone();
+        self.event_time = Some(now.clone());
+        self.apply_reading(&info, &now, true);
+        self.event_info = Some(info.clone());
+        self.last_info = Some(info);
+        self.update_tray();
+        self.invalidate();
+    }
+
+    /// Text describing where the shown % came from.
+    fn source_label(&self, info: &BatteryInfo) -> String {
+        if info.source == "event" {
+            match &self.event_time {
+                Some(t) => format!("Reported by mouse at {t}"),
+                None => "Reported by mouse".to_string(),
+            }
+        } else {
+            "Estimate (10% steps) — waiting for mouse report".to_string()
         }
     }
 
@@ -402,7 +468,14 @@ impl AppState {
                         true,
                         Some(v),
                         info.charging,
-                        format!("{}: {}% ({}, {})", info.model, v, state_txt, conn),
+                        format!(
+                            "{}: {}{}% ({}, {})",
+                            info.model,
+                            if info.source == "event" { "" } else { "~" },
+                            v,
+                            state_txt,
+                            conn
+                        ),
                     ),
                     None => {
                         let cached = if info.source == "waiting_for_event" {
@@ -572,6 +645,37 @@ impl AppState {
                 h: 36.0,
             });
         }
+    }
+}
+
+/// Background thread: listen for the mouse's battery events forever, reconnecting
+/// with backoff (2s -> 30s) when the dongle/mouse is missing or unplugged.
+fn event_listener_loop(tx: Sender<BatteryInfo>, hwnd_val: usize) {
+    let mut backoff = Duration::from_secs(2);
+    loop {
+        if let Some(dev) = find_event_device() {
+            let started = Instant::now();
+            let mut window_gone = false;
+            let _ = listen_battery_events(&dev, None, |ev, _| {
+                if tx.send(event_to_info(&dev, &ev)).is_err() {
+                    window_gone = true;
+                    return false;
+                }
+                unsafe {
+                    PostMessageW(hwnd_val as HWND, WM_BATTERY_EVENT, 0, 0);
+                }
+                true
+            });
+            if window_gone {
+                return;
+            }
+            // A connection that held for a while was healthy: retry quickly.
+            if started.elapsed() > Duration::from_secs(30) {
+                backoff = Duration::from_secs(2);
+            }
+        }
+        thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -789,6 +893,8 @@ unsafe fn paint_window(state: &mut AppState) {
                     } else {
                         (None, info.charging, "Sync...".to_string())
                     }
+                } else if info.source != "event" {
+                    (info.percentage, info.charging, "Estimate".to_string())
                 } else if info.charging {
                     (info.percentage, true, "Charging".to_string())
                 } else {
@@ -1010,20 +1116,20 @@ unsafe fn paint_window(state: &mut AppState) {
                                     Some(v),
                                     true,
                                     format!("CHARGING ({conn_upper})"),
-                                    "Plugged in / Charging Dock (Direct HID)".to_string(),
+                                    state.source_label(info),
                                     p.badge_chg,
                                     conn,
-                                    "Direct HID".to_string(),
+                                    (if info.source == "event" { "Mouse report" } else { "Estimate" }).to_string(),
                                 )
                             } else {
                                 (
                                     Some(v),
                                     false,
                                     conn_upper,
-                                    "Operating on Battery (Direct HID)".to_string(),
+                                    state.source_label(info),
                                     p.badge_ok,
                                     conn,
-                                    "Direct HID".to_string(),
+                                    (if info.source == "event" { "Mouse report" } else { "Estimate" }).to_string(),
                                 )
                             }
                         }
@@ -1422,6 +1528,7 @@ unsafe extern "system" fn wnd_proc(
             let mut st = AppState::new(hwnd, scale);
             apply_titlebar_theme(hwnd, st.theme == ThemeMode::Dark);
             st.update_tray();
+            st.start_event_listener();
             st.trigger_refresh();
             // SND_ASYNC (0x0001) | SND_NODEFAULT (0x0002) | SND_MEMORY (0x0004)
             PlaySoundW(GOOD_BOY_WAV.as_ptr(), null_mut(), 0x0007);
@@ -1460,6 +1567,14 @@ unsafe extern "system" fn wnd_proc(
             STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     st.handle_result();
+                }
+            });
+            0
+        }
+        WM_BATTERY_EVENT => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.handle_event();
                 }
             });
             0

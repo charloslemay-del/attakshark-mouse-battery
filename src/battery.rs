@@ -8,7 +8,9 @@ use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-    HidD_GetAttributes, HidD_GetFeature, HidD_GetProductString, HidD_SetFeature, HIDD_ATTRIBUTES,
+    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetPreparsedData,
+    HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    HIDP_STATUS_SUCCESS,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
@@ -217,6 +219,34 @@ fn find_attack_shark_devices() -> Vec<HidDevice> {
     found
 }
 
+/// Battery status the mouse pushes on its own (unsolicited input report).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatteryEvent {
+    /// Raw status byte: 1 = on battery, 2 = full, 3 = charging.
+    pub status: u8,
+    pub percentage: u8,
+    pub charging: bool,
+    pub full: bool,
+}
+
+/// Parses the mouse's own battery report: `[id, ?, 0x40|0x41, status, pct]`
+/// (same layout the attack-shark-x11-driver uses). Status must be 1, 2 or 3.
+pub fn parse_battery_event(pkt: &[u8]) -> Option<BatteryEvent> {
+    if pkt.len() < 5 || !(pkt[2] == 0x40 || pkt[2] == 0x41) {
+        return None;
+    }
+    let status = pkt[3];
+    if !(1..=3).contains(&status) {
+        return None;
+    }
+    Some(BatteryEvent {
+        status,
+        percentage: pkt[4].min(100),
+        charging: status == 3,
+        full: status == 2,
+    })
+}
+
 fn parse_beken_packet(pkt: &[u8]) -> (bool, Option<u8>) {
     if pkt.len() < 5 {
         return (false, None);
@@ -225,9 +255,9 @@ fn parse_beken_packet(pkt: &[u8]) -> (bool, Option<u8>) {
     if pkt[0] == 0x03 && pkt[1] == 0x07 && pkt[4] == 0x0C {
         return (pkt[3] != 0, Some(pkt[2].min(100)));
     }
-    // X3 / X6 / X11 / R1: [0x03, 0x55|0xE5, 0x40, state, pct]
-    if pkt[0] == 0x03 && (pkt[1] == 0x55 || pkt[1] == 0xE5) && pkt[2] == 0x40 {
-        return (pkt[3] == 0x03, Some(pkt[4].min(100)));
+    // Unsolicited battery event: [id, ?, 0x40|0x41, status, pct]
+    if let Some(ev) = parse_battery_event(pkt) {
+        return (ev.charging, Some(ev.percentage));
     }
     // 10%-step event: [0x85, 0x60, step(1..10), 0x00]
     let start = if pkt[0] == 0x85 {
@@ -247,6 +277,159 @@ fn parse_beken_packet(pkt: &[u8]) -> (bool, Option<u8>) {
         }
     }
     (false, None)
+}
+
+/// The HID collection the mouse sends its battery events on.
+#[derive(Clone, Debug)]
+pub struct EventDevice {
+    pub path: String,
+    pub model: String,
+    pub connection_type: String,
+    input_len: usize,
+}
+
+fn hid_caps(h: HANDLE) -> Option<HIDP_CAPS> {
+    unsafe {
+        let mut pp: isize = 0;
+        if HidD_GetPreparsedData(h, &mut pp) == 0 {
+            return None;
+        }
+        let mut caps: HIDP_CAPS = std::mem::zeroed();
+        let ok = HidP_GetCaps(pp, &mut caps) == HIDP_STATUS_SUCCESS;
+        HidD_FreePreparsedData(pp);
+        ok.then_some(caps)
+    }
+}
+
+/// Finds the MI_02 collection with usage page 0x000A on a Beken (VID 0x1D57) mouse or dongle.
+/// Wired is preferred over the dongle when both are present.
+pub fn find_event_device() -> Option<EventDevice> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let base = hklm.open_subkey(HID_CLASS_KEY).ok()?;
+    let mut found = Vec::new();
+    for sub_name in base.enum_keys().flatten() {
+        let sub_lower = sub_name.to_lowercase();
+        if !sub_lower.contains(&format!("vid_{:04x}", BEKEN_VID)) || !sub_lower.contains("mi_02") {
+            continue;
+        }
+        let path = sub_name.replace("##?#", "\\\\?\\");
+        // Access 0: enough for attributes and caps, never touches the device's data.
+        let Some(h) = open_hid(&path, 0, false) else {
+            continue;
+        };
+        let caps = hid_caps(h);
+        let (vid, pid, raw_name) = get_hid_info(h);
+        unsafe { CloseHandle(h) };
+        let Some(caps) = caps else { continue };
+        if vid != BEKEN_VID || caps.UsagePage != 0x000A {
+            continue;
+        }
+        found.push(EventDevice {
+            path,
+            model: format_model_name(vid, &raw_name),
+            connection_type: infer_connection_type(pid, &raw_name),
+            input_len: (caps.InputReportByteLength as usize).max(5),
+        });
+    }
+    found.sort_by_key(|d| if d.connection_type == "Wired USB" { 0 } else { 1 });
+    found.into_iter().next()
+}
+
+/// Opens the event collection read-only and blocks reading input reports, calling
+/// `on_event` for each battery event. `on_event` returns false to stop.
+/// Returns Ok(()) when stopped or when `deadline` passes, Err on open failure,
+/// read error, or disconnect.
+pub fn listen_battery_events(
+    dev: &EventDevice,
+    deadline: Option<std::time::Instant>,
+    mut on_event: impl FnMut(BatteryEvent, &[u8]) -> bool,
+) -> Result<(), String> {
+    let h = open_hid(&dev.path, GENERIC_READ, true)
+        .ok_or_else(|| format!("could not open event collection (error {})", unsafe { GetLastError() }))?;
+    let h_event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if h_event.is_null() {
+        unsafe { CloseHandle(h) };
+        return Err("CreateEvent failed".into());
+    }
+    let mut buf = vec![0u8; dev.input_len];
+    let result = loop {
+        let mut rb: u32 = 0;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = h_event;
+        let ok = unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut rb, &mut ov) };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_IO_PENDING {
+                break Err(format!("ReadFile failed (error {err})"));
+            }
+            // Wait in slices so a deadline can end the read.
+            let done = loop {
+                if unsafe { WaitForSingleObject(h_event, 500) } == WAIT_OBJECT_0 {
+                    break true;
+                }
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    break false;
+                }
+            };
+            if !done {
+                unsafe {
+                    CancelIo(h);
+                    GetOverlappedResult(h, &ov, &mut rb, 1);
+                }
+                break Ok(());
+            }
+            if unsafe { GetOverlappedResult(h, &ov, &mut rb, 0) } == 0 {
+                break Err(format!("read failed (error {})", unsafe { GetLastError() }));
+            }
+        }
+        let pkt = &buf[..rb as usize];
+        if let Some(ev) = parse_battery_event(pkt) {
+            if !on_event(ev, pkt) {
+                break Ok(());
+            }
+        }
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            break Ok(());
+        }
+    };
+    unsafe {
+        CloseHandle(h_event);
+        CloseHandle(h);
+    }
+    result
+}
+
+/// Builds a BatteryInfo from a mouse-sent event.
+pub fn event_to_info(dev: &EventDevice, ev: &BatteryEvent) -> BatteryInfo {
+    let status = if ev.charging {
+        "Charging"
+    } else if ev.full {
+        "Full"
+    } else {
+        "On Battery"
+    };
+    BatteryInfo {
+        success: true,
+        connected: true,
+        model: dev.model.clone(),
+        connection_type: Some(dev.connection_type.clone()),
+        percentage: Some(ev.percentage),
+        charging: ev.charging,
+        source: "event".to_string(),
+        status: status.to_string(),
+        detail: "Battery report sent by the mouse".to_string(),
+    }
+}
+
+/// Waits up to `timeout` for one battery event (used by the CLI).
+pub fn wait_for_battery_event(timeout: Duration) -> Option<BatteryInfo> {
+    let dev = find_event_device()?;
+    let mut got = None;
+    let _ = listen_battery_events(&dev, Some(std::time::Instant::now() + timeout), |ev, _| {
+        got = Some(ev);
+        false
+    });
+    got.map(|ev| event_to_info(&dev, &ev))
 }
 
 fn read_single_input_report(path: &str, len: usize, timeout_ms: u32) -> Option<Vec<u8>> {
